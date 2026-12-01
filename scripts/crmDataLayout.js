@@ -206,45 +206,45 @@ function modInflate(customerType, instance, flatRow) {
 
 const SECTION_RANGES = {
   retail: [
-    { name: 'customerData', start: 1, end: 88 },
-    { name: 'contactData', start: 111, end: 135, extras: [224] },
-    { name: 'documents', start: 136, end: 151, extras: [225, 226], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
-    { name: 'currencies', start: 152, end: 157, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
-    { name: 'taxCertificationData', start: 158, end: 160 },
-    { name: 'demographicData', start: 161, end: 179 },
-    { name: 'qualificationData', start: 180, end: 186, isArray: true, arrayKey: 'qualification' },
-    { name: 'employmentData', start: 187, end: 198 },
-    { name: 'incomeExpenseData', start: 199, end: 212 },
-    { name: 'individualProfileOrPreferenceData', start: 228, end: 231 },
-    { name: 'segmentationData', start: 232, end: 238 },
-    { name: 'relationshipData', start: 239, end: 239, isArray: true, arrayKey: 'relation' },
-    { name: 'assetData', start: 240, end: 242, isArray: true, arrayKey: 'assetType' },
-    { name: 'productPreferenceData', start: 313, end: 320, isArray: true, arrayKey: 'productPreference' },
-    { name: 'creditBureauPreferenceData', start: 321, end: 328, isArray: true, arrayKey: 'creditBureauPreference' },
-    { name: 'transactionPlanData', start: 329, end: 336, isArray: true, arrayKey: 'transactionPlan' },
-    { name: 'otherBankData', start: 255, end: 271, isArray: true, arrayKey: 'bankName' },
-    { name: 'creditCardData', start: 272, end: 283, isArray: true, arrayKey: 'cardType' },
-    { name: 'riskBaselData', start: 284, end: 311 },
-    { name: 'groupDetailsData', start: 341, end: 350 },
-    { name: 'coreInterfaceDetailsData', start: 351, end: 360 }
+    { name: 'customerData', start: 1, end: 90 },
+    { name: 'contactData', start: 113, end: 137, extras: [226] },
+    { name: 'documents', start: 138, end: 153, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
+    { name: 'currencies', start: 154, end: 159, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
+    { name: 'taxCertificationData', start: 160, end: 162 },
+    { name: 'demographicData', start: 163, end: 181 },
+    { name: 'qualificationData', start: 182, end: 188, isArray: true, arrayKey: 'qualification' },
+    { name: 'employmentData', start: 189, end: 200 },
+    { name: 'incomeExpenseData', start: 201, end: 214 },
+    { name: 'individualProfileOrPreferenceData', start: 230, end: 233 },
+    { name: 'segmentationData', start: 234, end: 240 },
+    { name: 'relationshipData', start: 241, end: 241, isArray: true, arrayKey: 'relation' },
+    { name: 'assetData', start: 242, end: 244, isArray: true, arrayKey: 'assetType' },
+    { name: 'productPreferenceData', start: 315, end: 322, isArray: true, arrayKey: 'productPreference' },
+    { name: 'creditBureauPreferenceData', start: 323, end: 330, isArray: true, arrayKey: 'creditBureauPreference' },
+    { name: 'transactionPlanData', start: 331, end: 338, isArray: true, arrayKey: 'transactionPlan' },
+    { name: 'otherBankData', start: 257, end: 273, isArray: true, arrayKey: 'bankName' },
+    { name: 'creditCardData', start: 274, end: 285, isArray: true, arrayKey: 'cardType' },
+    { name: 'riskBaselData', start: 286, end: 313 },
+    { name: 'groupDetailsData', start: 343, end: 352 },
+    { name: 'coreInterfaceDetailsData', start: 353, end: 362 }
   ],
   corporate: [
-    { name: 'corporateData', start: 1, end: 110, extras: [213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 227] },
-    { name: 'contactData', start: 111, end: 135, extras: [224] },
-    { name: 'documents', start: 136, end: 151, extras: [225, 226], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
-    { name: 'currencies', start: 152, end: 157, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
-    { name: 'taxCertificationData', start: 158, end: 160 },
-    { name: 'demographicData', start: 161, end: 179 },
-    { name: 'qualificationData', start: 180, end: 186, isArray: true, arrayKey: 'qualification' },
-    { name: 'employmentData', start: 187, end: 198 },
-    { name: 'incomeExpenseData', start: 199, end: 212 },
-    { name: 'psychographicData', start: 230, end: 242, extras: [228, 229] },
-    { name: 'corporateFinanceData', start: 243, end: 254 },
-    { name: 'otherBankData', start: 255, end: 271, isArray: true, arrayKey: 'bankName' },
-    { name: 'creditCardData', start: 272, end: 283, isArray: true, arrayKey: 'cardType' },
-    { name: 'riskBaselData', start: 284, end: 311 },
-    { name: 'groupDetailsData', start: 341, end: 350 },
-    { name: 'coreInterfaceDetailsData', start: 351, end: 360 }
+    { name: 'corporateData', start: 1, end: 112, extras: [215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 229] },
+    { name: 'contactData', start: 113, end: 137, extras: [226] },
+    { name: 'documents', start: 138, end: 153, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
+    { name: 'currencies', start: 154, end: 159, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
+    { name: 'taxCertificationData', start: 160, end: 162 },
+    { name: 'demographicData', start: 163, end: 181 },
+    { name: 'qualificationData', start: 182, end: 188, isArray: true, arrayKey: 'qualification' },
+    { name: 'employmentData', start: 189, end: 200 },
+    { name: 'incomeExpenseData', start: 201, end: 214 },
+    { name: 'psychographicData', start: 232, end: 244, extras: [230, 231] },
+    { name: 'corporateFinanceData', start: 245, end: 256 },
+    { name: 'otherBankData', start: 257, end: 273, isArray: true, arrayKey: 'bankName' },
+    { name: 'creditCardData', start: 274, end: 285, isArray: true, arrayKey: 'cardType' },
+    { name: 'riskBaselData', start: 286, end: 313 },
+    { name: 'groupDetailsData', start: 343, end: 352 },
+    { name: 'coreInterfaceDetailsData', start: 353, end: 362 }
   ]
 };
 
@@ -298,7 +298,8 @@ const FIELD_TYPE_OVERRIDES = {
   'Employment Type(Income and Expense Details)': 'select',
   'Nature of Income': 'select',
   'Employement Type(Employment Details)': 'select',
-  'Employment Type(Employment Details)': 'select'
+  'Employment Type(Employment Details)': 'select',
+  'Basel Profiling Required': 'select'
 };
 
 function getFieldType(sectionName, header, key) {
@@ -318,7 +319,7 @@ function toCamelCase(str) {
   if (!str) return '';
   let s = String(str).trim();
   s = s.replace(/\s*\*\s*$/g, '');
-  s = s.replace(/\ba\/c\.\b/gi, 'Ac');
+  s = s.replace(/\ba\/c\./gi, 'Ac');
   s = s.replace(/%/g, 'Percent');
   s = s.replace(/'/g, '');
   s = s.replace(/\//g, ' ');

@@ -20,6 +20,9 @@ export class CrmVerificationPage extends CrmBasePage {
     const config = this.config;
     const lastDialogMessages = this.lastDialogMessages;
     let approvalConfirmed = false;
+    let cifDetailPage: Page | null = null;
+    let approvalPopupPromise: Promise<Page | null> = Promise.resolve(null);
+    let approvalLinkClicked = false;
     const loginFrame = page.frameLocator('iframe[name="loginFrame"]');
     await page.waitForTimeout(config.timeouts.short);
 
@@ -297,10 +300,12 @@ export class CrmVerificationPage extends CrmBasePage {
     }
 
     // ================================================================
-    // Step 6: Click on the record in Customer Search Results
+    // Step 6: Click the Approval/Current Process Step link or record row
+    // Try the Current Process Step / Approval link in the same Entity Queue
+    // row as the CIF ID first. This avoids opening the General Details tab.
     // ================================================================
-    console.log('=== Step 6: Click on the record in Customer Search Results ===');
-    await this.captureEvidence('Step 6: Click on the record in Customer Search Results').catch(() => {});
+    console.log('=== Step 6: Click approval or record link in Entity Queue results ===');
+    await this.captureEvidence('Step 6: Click approval or record link in Entity Queue results').catch(() => {});
     await page.waitForTimeout(config.timeouts.short3);
     let resultsClicked = false;
 
@@ -310,114 +315,203 @@ export class CrmVerificationPage extends CrmBasePage {
         if (!content || !content.includes(cifIdToApprove)) continue;
 
         const clicked = await f.evaluate((cifId: string) => {
-          const links = document.querySelectorAll('a');
-          for (const link of links) {
-            if (link.textContent?.trim() === cifId || link.textContent?.includes(cifId)) {
-              link.click(); return `clicked CIF ID link: ${link.textContent?.trim()}`;
-            }
-          }
           const rows = document.querySelectorAll('tr');
+          let firstMatchingRow: HTMLTableRowElement | null = null;
+
           for (const row of rows) {
-            if (row.textContent?.includes(cifId)) {
-              const firstTd = row.querySelector('td');
-              if (firstTd) { firstTd.click(); return `clicked row td containing CIF ID`; }
-              row.click(); return `clicked row containing CIF ID`;
-            }
-          }
-          return '';
-        }, cifIdToApprove).catch(() => '');
+            if (!row.textContent?.includes(cifId)) continue;
+            if (!firstMatchingRow) firstMatchingRow = row;
 
-        if (clicked) { console.log(`✓ Record clicked: ${clicked}`); resultsClicked = true; break; }
-      } catch (_) {}
-    }
-    if (!resultsClicked) console.log('⚠ Could not find/click the record');
-    await page.waitForTimeout(config.timeouts.medium);
+            // Look for a direct Current Process Step / Approval / Process Time
+            // control anywhere inside the matched row. Also support icon links.
+            const links = row.querySelectorAll(
+              'a, span, td, input[type="button"], input[type="submit"], input[type="image"], button, img, [onclick*="window.open"], [onclick*="NewWindow"], [onclick*="newWindow"]'
+            );
 
-    // Step 6b: Close entity detail popup
-    console.log('=== Step 6b: Close popup after clicking record ===');
-    await this.captureEvidence('Step 6b: Close popup after clicking record').catch(() => {});
-    for (const p of page.context().pages()) {
-      if (p === page || p.isClosed()) continue;
-      const pUrl = p.url();
-      if (options.popupCloseUrls.some(u => pUrl.includes(u))) {
-        console.log(`✓ Closing popup: ${pUrl.substring(pUrl.lastIndexOf('/') + 1).substring(0, 80)}`);
-        await p.close().catch(() => {});
-      }
-    }
-    await page.waitForTimeout(config.timeouts.medium);
+            for (const link of links) {
+              const text = ((link as HTMLElement).textContent?.trim() || '').toLowerCase();
+              const title = (link.getAttribute('title') || '').toLowerCase();
+              const alt = (link.getAttribute('alt') || '').toLowerCase();
+              const onclick = ((link as HTMLElement).getAttribute('onclick') || '').toLowerCase();
+              const href = ((link as HTMLAnchorElement).href || '').toLowerCase();
 
-    // ================================================================
-    // Step 7: Select "Current Process Step" tab
-    // ================================================================
-    console.log('=== Step 7: Select Current Process Step tab ===');
-    await this.captureEvidence('Step 7: Select Current Process Step tab').catch(() => {});
-    let tabClicked = false;
-
-    for (const f of page.frames()) {
-      try {
-        const clicked = await f.evaluate(() => {
-          const tabSelectors = ['a', 'span', 'div', 'td', 'li', 'button', 'input'];
-          for (const sel of tabSelectors) {
-            const elements = document.querySelectorAll(sel);
-            for (const el of elements) {
-              const text = (el as HTMLElement).innerText?.trim() || (el as HTMLInputElement).value?.trim() || '';
-              if (text === 'Current Process Step' || text.includes('Current Process Step')) {
-                (el as HTMLElement).click(); return `clicked ${sel} with text "${text}"`;
+              if (
+                text.includes('approval') ||
+                text.includes('current process step') ||
+                text.includes('approve') ||
+                text.includes('authorise') ||
+                text.includes('authorize') ||
+                text.includes('process time') ||
+                title.includes('approval') ||
+                title.includes('process') ||
+                title.includes('window') ||
+                title.includes('new') ||
+                alt.includes('approval') ||
+                alt.includes('process') ||
+                alt.includes('window') ||
+                alt.includes('new') ||
+                onclick.includes('process') ||
+                onclick.includes('approval') ||
+                onclick.includes('cifprocessselection') ||
+                href.includes('process') ||
+                href.includes('approval')
+              ) {
+                (link as HTMLElement).click();
+                return `clicked approval/current-process-step link: text="${text}" title="${title}" alt="${alt}"`;
               }
             }
           }
+
+          // Last resort: capture the first matching row HTML so we can diagnose.
+          if (firstMatchingRow) {
+            return `NO_APPROVAL_LINK:${firstMatchingRow.outerHTML.substring(0, 800)}`;
+          }
+
           return '';
-        }).catch(() => '');
-        if (clicked) { console.log(`✓ Current Process Step tab: ${clicked}`); tabClicked = true; break; }
+        }, cifIdToApprove).catch(() => '');
+
+        if (clicked) {
+          if (clicked.startsWith('NO_APPROVAL_LINK:')) {
+            console.log(`⚠ No approval/current-process link found in row. Row snippet: ${clicked.substring('NO_APPROVAL_LINK:'.length)}`);
+            continue;
+          }
+          const lower = clicked.toLowerCase();
+          if (
+            lower.includes('approval') ||
+            lower.includes('current process step') ||
+            lower.includes('approve') ||
+            lower.includes('authorise') ||
+            lower.includes('authorize') ||
+            lower.includes('process time')
+          ) {
+            approvalLinkClicked = true;
+            approvalPopupPromise = page.context().waitForEvent('page', { timeout: 10000 }).catch(() => null);
+            console.log(`✓ Approval/Current Process Step link clicked: ${clicked}`);
+          } else {
+            console.log(`✓ Record clicked: ${clicked}`);
+          }
+          resultsClicked = true;
+          break;
+        }
       } catch (_) {}
     }
-    if (!tabClicked) console.log('⚠ Current Process Step tab not found');
+    if (!resultsClicked) console.log('⚠ Could not find/click the record or approval link');
     await page.waitForTimeout(config.timeouts.medium);
 
-    // ================================================================
-    // Step 8: Click "Approval" link
-    // ================================================================
-    console.log('=== Step 8: Click Approval link ===');
-    await this.captureEvidence('Step 8: Click Approval link').catch(() => {});
-    const approvalPopupPromise = page.context().waitForEvent('page', { timeout: 30000 }).catch(() => null);
-    let approvalLinkClicked = false;
-
-    for (const f of page.frames()) {
-      try {
-        const clicked = await f.evaluate((style: string) => {
-          const links = document.querySelectorAll('a');
-
-          if (style === 'corporate') {
-            for (const link of links) {
-              const text = link.textContent?.trim() || '';
-              if (text.includes('Process Time')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
-            }
-            for (const link of links) {
-              const text = link.textContent?.trim() || '';
-              if (text.includes('CorpApprove') || text.includes('Approve')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
-            }
-          }
-
-          for (const link of links) {
-            const text = link.textContent?.trim() || '';
-            if (text.includes('Approval') && text.includes('Process Time')) {
-              link.click(); return `clicked link: "${text.substring(0, 80)}"`;
-            }
-          }
-          const elements = document.querySelectorAll('a, span, div');
-          for (const el of elements) {
-            const text = (el as HTMLElement).innerText?.trim() || '';
-            if (text.includes('Approval') && (text.includes('Process Time') || text.includes('1 Day'))) {
-              (el as HTMLElement).click(); return `clicked element: "${text.substring(0, 80)}"`;
-            }
-          }
-          return '';
-        }, options.approvalLinkStyle).catch(() => '');
-
-        if (clicked) { console.log(`✓ Approval link: ${clicked}`); approvalLinkClicked = true; break; }
-      } catch (_) {}
+    // Step 6b: Capture the CIF detail popup and close only unrelated popups
+    // Skip this when the direct approval link was clicked, because no CIF
+    // General Details popup should have opened.
+    if (!approvalLinkClicked) {
+      console.log('=== Step 6b: Handle CIF detail popup after clicking record ===');
+      await this.captureEvidence('Step 6b: Handle CIF detail popup after clicking record').catch(() => {});
+      for (const p of page.context().pages()) {
+        if (p === page || p.isClosed()) continue;
+        const pUrl = p.url();
+        if (pUrl.includes('AccountDetWizard') || pUrl.includes('AccountDet')) {
+          cifDetailPage = p;
+          await cifDetailPage.waitForLoadState('domcontentloaded').catch(() => {});
+          await cifDetailPage.waitForTimeout(config.timeouts.short);
+          console.log(`✓ CIF detail popup captured: ${pUrl.substring(pUrl.lastIndexOf('/') + 1).substring(0, 80)}`);
+        }
+      }
+      for (const p of page.context().pages()) {
+        if (p === page || p.isClosed() || p === cifDetailPage) continue;
+        const pUrl = p.url();
+        if (options.popupCloseUrls.some(u => pUrl.includes(u))) {
+          console.log(`✓ Closing popup: ${pUrl.substring(pUrl.lastIndexOf('/') + 1).substring(0, 80)}`);
+          await p.close().catch(() => {});
+        }
+      }
+      await page.waitForTimeout(config.timeouts.medium);
     }
-    if (!approvalLinkClicked) console.log('⚠ Approval link not found');
+
+    // ================================================================
+    // Step 7/8: Only if direct approval link was not clicked in Step 6,
+    // select "Current Process Step" tab and then click "Approval" link.
+    // ================================================================
+    if (!approvalLinkClicked) {
+      console.log('=== Step 7: Select Current Process Step tab ===');
+      await this.captureEvidence('Step 7: Select Current Process Step tab').catch(() => {});
+      let tabClicked = false;
+
+      const tabSearchFrames = [...page.frames()];
+      if (cifDetailPage && !cifDetailPage.isClosed()) tabSearchFrames.push(...cifDetailPage.frames());
+      for (const f of tabSearchFrames) {
+        try {
+          const clicked = await f.evaluate(() => {
+            const tabSelectors = ['a', 'span', 'div', 'td', 'li', 'button', 'input'];
+            for (const sel of tabSelectors) {
+              const elements = document.querySelectorAll(sel);
+              for (const el of elements) {
+                const text = (el as HTMLElement).innerText?.trim() || (el as HTMLInputElement).value?.trim() || '';
+                if (text === 'Current Process Step' || text.includes('Current Process Step')) {
+                  (el as HTMLElement).click(); return `clicked ${sel} with text "${text}"`;
+                }
+              }
+            }
+            return '';
+          }).catch(() => '');
+          if (clicked) { console.log(`✓ Current Process Step tab: ${clicked}`); tabClicked = true; break; }
+        } catch (_) {}
+      }
+      if (!tabClicked) console.log('⚠ Current Process Step tab not found');
+      await page.waitForTimeout(config.timeouts.medium);
+
+      // ================================================================
+      // Step 8: Click "Approval" link
+      // ================================================================
+      console.log('=== Step 8: Click Approval link ===');
+      await this.captureEvidence('Step 8: Click Approval link').catch(() => {});
+      approvalPopupPromise = page.context().waitForEvent('page', { timeout: 30000 }).catch(() => null);
+
+      const approvalSearchFrames = [...page.frames()];
+      if (cifDetailPage && !cifDetailPage.isClosed()) approvalSearchFrames.push(...cifDetailPage.frames());
+      for (const f of approvalSearchFrames) {
+        try {
+          const clicked = await f.evaluate((style: string) => {
+            const links = document.querySelectorAll('a');
+
+            if (style === 'corporate') {
+              for (const link of links) {
+                const text = link.textContent?.trim() || '';
+                if (text.includes('Process Time')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
+              }
+              for (const link of links) {
+                const text = link.textContent?.trim() || '';
+                if (text.includes('CorpApprove') || text.includes('Approve')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
+              }
+            }
+
+            for (const link of links) {
+              const text = link.textContent?.trim() || '';
+              if (text.includes('Approval') && (text.includes('Process Time') || text.includes('1 Day'))) {
+                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
+              }
+              if (text.toLowerCase() === 'approve' || text.toLowerCase().includes('approve')) {
+                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
+              }
+              if (text.toLowerCase() === 'authorize' || text.toLowerCase().includes('authorize') || text.toLowerCase() === 'authorise' || text.toLowerCase().includes('authorise')) {
+                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
+              }
+            }
+            const elements = document.querySelectorAll('a, span, div, td, input[type="button"], input[type="submit"], button');
+            for (const el of elements) {
+              const text = (el as HTMLElement).innerText?.trim() || (el as HTMLInputElement).value?.trim() || '';
+              if (text.includes('Approval') && (text.includes('Process Time') || text.includes('1 Day') || text.includes('Current Process Step'))) {
+                (el as HTMLElement).click(); return `clicked element: "${text.substring(0, 80)}"`;
+              }
+              if (text.toLowerCase() === 'approve' || text.toLowerCase().includes('approve') || text.toLowerCase() === 'authorize' || text.toLowerCase().includes('authorize') || text.toLowerCase() === 'authorise' || text.toLowerCase().includes('authorise')) {
+                (el as HTMLElement).click(); return `clicked element: "${text.substring(0, 80)}"`;
+              }
+            }
+            return '';
+          }, options.approvalLinkStyle).catch(() => '');
+
+          if (clicked) { console.log(`✓ Approval link: ${clicked}`); approvalLinkClicked = true; break; }
+        } catch (_) {}
+      }
+      if (!approvalLinkClicked) console.log('⚠ Approval link not found');
+    }
 
     // ================================================================
     // Step 9: Handle Approval popup — Select Approve and Save
@@ -425,7 +519,20 @@ export class CrmVerificationPage extends CrmBasePage {
     console.log('=== Step 9: Handle Approval popup ===');
     await this.captureEvidence('Step 9: Handle Approval popup').catch(() => {});
 
-    const approvalPopup = await approvalPopupPromise;
+    let approvalPopup: Page | null = await approvalPopupPromise;
+
+    // If the direct Entity Queue approval link opened a popup that was not
+    // captured by the Step 8 promise, scan the context for it.
+    if (approvalLinkClicked && !approvalPopup) {
+      for (const p of page.context().pages()) {
+        if (p === page || p.isClosed()) continue;
+        const url = p.url().toLowerCase();
+        if (url.includes('cifprocessselection') || url.includes('processselection') || url.includes('approval') || url.includes('approve')) {
+          approvalPopup = p;
+          break;
+        }
+      }
+    }
     if (approvalPopup && !approvalPopup.isClosed()) {
       console.log(`✓ Approval popup opened: ${approvalPopup.url()}`);
 
@@ -552,40 +659,70 @@ export class CrmVerificationPage extends CrmBasePage {
       }
     } else {
       console.log('⚠ Approval popup not detected — trying inline form...');
-      for (const f of page.frames()) {
+      const inlineFormFrames = [...page.frames()];
+      if (cifDetailPage && !cifDetailPage.isClosed()) inlineFormFrames.push(...cifDetailPage.frames());
+      for (const f of inlineFormFrames) {
         try {
           const content = await f.content();
-          if (content && (content.includes('Approval Form') || content.includes('Decision'))) {
+          if (content && (content.includes('Approval Form') || content.includes('Decision') || content.includes('Current Process Step'))) {
             console.log(`Found Approval form inline in frame "${f.name()}"`);
-            await f.evaluate(() => {
+            const selected = await f.evaluate(() => {
               const selects = document.querySelectorAll('select');
               for (const sel of selects) {
                 const options = Array.from((sel as HTMLSelectElement).options);
                 for (const opt of options) {
-                  if (opt.text.trim() === 'Approve') {
+                  const t = opt.text.trim().toLowerCase();
+                  if (t === 'approve' || t === 'authorize' || t === 'authorise') {
                     (sel as HTMLSelectElement).value = opt.value;
                     sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    break;
+                    return opt.text.trim();
                   }
                 }
               }
-            }).catch(() => {});
-            console.log('✓ Selected Approve in inline form');
+              return '';
+            }).catch(() => '');
+            if (selected) console.log(`✓ Selected Approve in inline form: ${selected}`);
+            else console.log('⚠ Approve option not found in inline form');
 
             await page.waitForTimeout(config.timeouts.short);
 
-            await f.evaluate(() => {
+            const saveResult = await f.evaluate(() => {
               const btns = document.querySelectorAll('input[type="button"], input[type="submit"], button');
               for (const btn of btns) {
                 const val = (btn as HTMLInputElement).value || btn.textContent || '';
-                if (val.includes('Save Approval')) { (btn as HTMLElement).click(); break; }
+                if (val.includes('Save Approval') || val.trim().toLowerCase().startsWith('save')) {
+                  (btn as HTMLElement).click();
+                  return val.trim();
+                }
               }
-            }).catch(() => {});
-            console.log('✓ Clicked Save Approval Form in inline form');
+              return '';
+            }).catch(() => '');
+            if (saveResult) console.log(`✓ Clicked Save Approval Form in inline form: ${saveResult}`);
+            else console.log('⚠ Save Approval Form button not found in inline form');
             break;
           }
         } catch (_) {}
       }
+    }
+
+    if (!approvalConfirmed) {
+      for (const msg of lastDialogMessages.slice(-10)) {
+        if (msg.toLowerCase().includes('saved successfully') || msg.toLowerCase().includes('approved') || msg.toLowerCase().includes('success')) {
+          approvalConfirmed = true;
+          console.log(`✓ CONFIRMED — Dialog: "${msg}"`);
+          break;
+        }
+      }
+      if (!approvalConfirmed) {
+        console.log('⚠ Approval confirmation dialog not detected');
+        console.log(`  Recent dialog messages: ${lastDialogMessages.slice(-5).map(m => `"${m.substring(0, 100)}"`).join(' | ')}`);
+      }
+    }
+
+    if (cifDetailPage && !cifDetailPage.isClosed()) {
+      await cifDetailPage.waitForTimeout(config.timeouts.short);
+      await cifDetailPage.close().catch(() => {});
+      console.log('✓ CIF detail popup closed');
     }
 
     // Take screenshot after approval

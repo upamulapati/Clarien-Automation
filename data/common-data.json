@@ -1,14 +1,14 @@
 {
   "credentials": {
-    "username": "finacletest01",
-    "password": "Infy@123"
+    "username": "finacletest1",
+    "password": "clarien@123"
   },
   "secondCredentials": {
     "username": "finacletest14",
     "password": "Infy@123"
   },
   "thirdCredentials": {
-    "username": "FINACLE-TEST13",
+    "username": "FINACLETEST13",
     "password": "Infy@123"
   },
   "verifierCredentials": {

@@ -48,9 +48,12 @@ export interface VerificationOptions {
 
 const stepDataPath = process.env.CRM_STEP_DATA;
 const defaultDataPath = path.resolve(__dirname, 'crmTestData.json');
+const resolvedStepDataPath = path.resolve(__dirname, '..', '..', 'data', 'crm-step-data.json');
 const crmTestData = (stepDataPath && fs.existsSync(stepDataPath))
   ? JSON.parse(fs.readFileSync(stepDataPath, 'utf8'))
-  : JSON.parse(fs.readFileSync(defaultDataPath, 'utf8'));
+  : fs.existsSync(resolvedStepDataPath)
+    ? JSON.parse(fs.readFileSync(resolvedStepDataPath, 'utf8'))
+    : JSON.parse(fs.readFileSync(defaultDataPath, 'utf8'));
 
 export const CRM_TEST_DATA = crmTestData;
 

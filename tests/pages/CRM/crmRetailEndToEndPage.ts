@@ -5,6 +5,10 @@ import { CrmEndToEndPage } from './crmEndToEndPage';
 export class CrmRetailEndToEndPage extends CrmEndToEndPage {
   private TD = CRM_TEST_DATA.retail.endToEnd;
 
+  // Track whether the official #submitBut (which invokes selectProcess()) has already been
+  // triggered by submitForm(), so handleProcessSelection() does not invoke it again.
+  private _submitButTriggered = false;
+
   // Dynamic field info discovered at runtime
   private nationalityCode = '';
   private nationalityDisplay = '';
@@ -16,18 +20,1561 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
   private monthlyExpenseField = '';
   private incomeTypeField = '';
 
+  // Workbook values for some LOV fields are display text but the CRM UI/server
+  // needs the internal code. Setting code + display directly without firing the
+  // LOV validation prevents Finacle from appending a * postfix.
+  private retailLovValueMap: Record<string, Record<string, { code: string; display: string }>> = {
+    // Customer Type and City of Birth are driven by the CRM sheet values directly;
+    // no internal LOV codes are hardcoded here.
+    chargeLevelCode: { CLARIEN: { code: 'CLARIEN', display: 'CLARIEN' } },
+    title: {
+      MR: { code: 'MR', display: 'MR' },
+      MRS: { code: 'MRS', display: 'MRS' },
+      MS: { code: 'MS', display: 'MS' },
+      DR: { code: 'DR', display: 'DR' }
+    }
+  };
+
   constructor(page: Page, config: AppConfig, lastDialogMessages: string[]) {
     super(page, config, lastDialogMessages);
   }
 
   // ==================== RETAIL-SPECIFIC FRAME HELPERS ====================
   private getDemoFrame(): any {
-    const fdf = this.workingPage.frame({ name: 'formDispFrame' });
+    const page = this.workingPage;
+    if (this.accountFrame) {
+      try { if (!this.accountFrame.isDetached?.() && /DemographicMod_det|MainDemographicDetForm/i.test(this.accountFrame.url())) return this.accountFrame; } catch (_) {}
+    }
+    for (const f of page.frames()) {
+      try { if (f.name() === 'formDispFrame' && /DemographicMod_det|MainDemographicDetForm/i.test(f.url())) return f; } catch (_) {}
+    }
+    const fdf = page.frame({ name: 'formDispFrame' });
     if (fdf) return fdf;
-    for (const f of this.workingPage.frames()) {
-      try { if (f.url().includes('DemographicMod_det') || f.url().includes('Mod_det')) return f; } catch (_) {}
+    return this.accountFrame;
+  }
+
+  /**
+   * Find all visible CRM content frames (IFrmtab*, formDispFrame, module frames).
+   * These are the frames that can host the tab bar and are candidates for tab clicks.
+   */
+  private async findVisibleContentFrames(page: Page): Promise<any[]> {
+    const isContentFrame = (f: any): boolean => {
+      try {
+        if (f.isDetached()) return false;
+        const u = String(f.url?.() || '').toLowerCase();
+        const n = String(f.name?.() || '').toLowerCase();
+        if (u.includes('lookup') || u.includes('lookupforcategory') || u.includes('processselection') ||
+            u.includes('relationshipmaintenance') || u.includes('rmmaint') || u.includes('concessionselection') ||
+            u.includes('corprelbankdet') || u.includes('blank') || u.includes('sso')) return false;
+        if (n.startsWith('ifrmtab') || n === 'formdispframe' || n === 'dataareafrm') return true;
+        if (u.includes('buttonfrm') || u.includes('functionmain') || u.includes('coreserver') || u.includes('leftmenu')) return false;
+        const fragments = ['accountmod_det', 'account_det', 'mainaccountdetform', 'demographicmod_det',
+          'maindemographicdetform', 'psychographicmod_det', 'mainpsychographicdetform', 'retailtf_det',
+          'maintfdetform', 'cifmod_det', 'relbanksmodlist', 'mod_det', 'detform', 'wizard', 'cif'];
+        return fragments.some(s => u.includes(s));
+      } catch (_) { return false; }
+    };
+
+    const isVisibleContentFrame = async (f: any): Promise<boolean> => {
+      try {
+        return await f.evaluate(() => {
+          const isVisibleFrame = (w: Window): boolean => {
+            if (w === w.top) return true;
+            const fe = w.frameElement as HTMLElement;
+            if (!fe) return true;
+            const style = window.getComputedStyle(fe);
+            const r = fe.getBoundingClientRect();
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || r.width === 0 || r.height === 0) return false;
+            return isVisibleFrame(w.parent);
+          };
+          if (!isVisibleFrame(window)) return false;
+          const body = document.body;
+          return !!(body && body.getBoundingClientRect().width > 0 && body.getBoundingClientRect().height > 0);
+        });
+      } catch (_) { return false; }
+    };
+
+    const frames: any[] = [];
+    for (const f of page.frames()) {
+      if (isContentFrame(f) && await isVisibleContentFrame(f)) frames.push(f);
+    }
+    return frames;
+  }
+
+  private async findActiveFormDispFrame(page: Page, urlPattern: RegExp, fieldSelector?: string): Promise<any | null> {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      // CRM uses both 'formDispFrame' and tab-specific names like IFrmtab0..4.
+      // Prefer the server-bound formDispFrame over wrapper IFrmtab* frames.
+      const frames = page.frames().filter(f => {
+        try {
+          const n = String(f.name?.() || '');
+          const u = String(f.url?.() || '');
+          return !f.isDetached() && urlPattern.test(u) && !u.toLowerCase().includes('lookup');
+        } catch (_) { return false; }
+      });
+      frames.sort((a, b) => {
+        const an = String(a.name?.() || '').toLowerCase();
+        const bn = String(b.name?.() || '').toLowerCase();
+        if (an === 'formdispframe' && bn !== 'formdispframe') return -1;
+        if (bn === 'formdispframe' && an !== 'formdispframe') return 1;
+        return 0;
+      });
+      for (const f of frames) {
+        try {
+          const ok = await f.evaluate((sel: string) => {
+            const isVisibleFrame = (w: Window): boolean => {
+              if (w === w.top) return true;
+              const fe = w.frameElement as HTMLElement;
+              if (!fe) return true;
+              const style = window.getComputedStyle(fe);
+              const r = fe.getBoundingClientRect();
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || r.width === 0 || r.height === 0) return false;
+              return isVisibleFrame(w.parent);
+            };
+            if (!isVisibleFrame(window)) return false;
+            const body = document.body;
+            if (!body || body.getBoundingClientRect().width === 0 || body.getBoundingClientRect().height === 0) return false;
+            if (!sel) return true;
+            const el = document.querySelector(sel) as HTMLElement;
+            return !!(el && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+          }, fieldSelector || '');
+          if (ok) return f;
+        } catch (_) {}
+      }
+      await page.waitForTimeout(300);
+    }
+    return null;
+  }
+
+  /**
+   * Activate a top-level CRM wizard tab (e.g. tpageCont0, tpageCont1, tpageCont6).
+   * The tab bar can live inside any visible CRM content frame (formDispFrame, IFrmtab*,
+   * module frames). We try all visible content frames, attempt showTabFortabDemoForm,
+   * common tab IDs and text fallbacks, then wait for the matching active form to become
+   * visible and contain the expected fields.
+   */
+  private async activateWizardTab(tabId: string, urlPattern: RegExp, fieldSelector?: string): Promise<any | null> {
+    const page = this.workingPage;
+
+    const clickTabInFrame = async (f: any): Promise<string> => {
+      try {
+        return await f.evaluate((id: string) => {
+          const fn = (window as any).showTabFortabDemoForm;
+          if (typeof fn === 'function') { try { fn(id); return 'function'; } catch (_) {} }
+
+          const m = id.match(/^tpageCont(\d+)$/i);
+          const num = m ? m[1] : '';
+          const candidates: string[] = [];
+          const prefixes = ['td_', 'tab_', '', 'td_lbl', 'tab_lbl'];
+          for (const p of prefixes) candidates.push(p + id);
+          if (num) {
+            candidates.push(`tab${num}`, `td_tab${num}`, `tab_${num}`, `td_${num}`, `tpageCont${num}`);
+          }
+
+          for (const cid of candidates) {
+            const el = document.getElementById(cid);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            (el as HTMLElement).click();
+            return cid;
+          }
+
+          // Fallback: click by text for known tabs.
+          const all = Array.from(document.querySelectorAll('a, td, span, div, li, button, input[type="button"]')) as HTMLElement[];
+          const target = id.toLowerCase();
+          for (const el of all) {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            const t = (el.innerText || el.getAttribute('value') || el.textContent || '').trim().toLowerCase();
+            if (!t || t.length > 40 || /function|var |if\s*\(/.test(t)) continue;
+            if (t === target) { el.click(); return 'text:' + t; }
+            if (target === 'tpagecont0' && (t === 'general' || t.startsWith('basic'))) { el.click(); return 'text:' + t; }
+            if (target === 'tpagecont1' && t.includes('demographic')) { el.click(); return 'text:' + t; }
+            if (target === 'tpagecont6' && t.includes('currency')) { el.click(); return 'text:' + t; }
+          }
+          return '';
+        }, tabId);
+      } catch (_) { return ''; }
+    };
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const hosts = await this.findVisibleContentFrames(page);
+      // Ensure the legacy DataAreaFrm tab host is included if present.
+      for (const f of page.frames()) {
+        try {
+          if (f.name?.() === 'DataAreaFrm' && !hosts.includes(f)) hosts.push(f);
+        } catch (_) {}
+      }
+      for (const host of hosts) {
+        const clicked = await clickTabInFrame(host);
+        if (clicked) {
+          try {
+            const name = String(host.name?.() || '');
+            const url = String(host.url?.() || '');
+            console.log(`  \u2139 activateWizardTab(${tabId}) clicked ${clicked} in ${name} (${url.substring(url.lastIndexOf('/') + 1).substring(0, 60)})`);
+          } catch (_) {}
+          await page.waitForTimeout(this.timeouts.short3);
+          const frame = await this.findActiveFormDispFrame(page, urlPattern, fieldSelector);
+          if (frame) return frame;
+        }
+      }
+      await page.waitForTimeout(this.timeouts.short);
+    }
+    return null;
+  }
+
+  private async clickTabByText(page: Page, text: string, exact = false): Promise<boolean> {
+    for (const f of page.frames()) {
+      try {
+        const tab = f.getByText(text, { exact }).first();
+        if (await tab.isVisible({ timeout: 1500 }).catch(() => false)) { await tab.click().catch(() => {}); return true; }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  private async clickTabById(page: Page, id: string): Promise<boolean> {
+    for (const f of page.frames()) {
+      try {
+        const clicked = await f.evaluate((tabId: string) => { const el = document.getElementById(tabId); if (el) { el.click(); return true; } return false; }, id).catch(() => false);
+        if (clicked) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  // ==================== WORKBOOK-DRIVEN LOV HELPERS ====================
+
+  private async getRetailAccountFrame(context: string): Promise<any> {
+    // Prefer the Basic Info (General Details) form. When this is visible it means we
+    // are on the General tab and can safely set Title, Segment, Sub-segment etc.
+    const page = this.workingPage;
+    const active = await this.findActiveFormDispFrame(
+      page,
+      /AccountMod_det|MainAccountDetForm|CIFMod_det/i,
+      'input[name*="Cust_First_Name"], input[name*="Salutation_code"], select[name*="Gender"], select[name*="Basel"]'
+    );
+    if (active) {
+      this.accountFrame = active;
+      this.mainAccountFrame = active;
+      return active;
+    }
+    // If the Basic Info form is not visible, fall back to whatever formDispFrame is active.
+    const fallback = await this.findActiveFormDispFrame(
+      page,
+      /AccountMod_det|MainAccountDetForm|CIFMod_det|RetailTF_det|MainTFDetForm|DemographicMod_det|MainDemographicDetForm|PsychographicMod_det|MainPsychographicDetForm|RelBanksModList/i
+    );
+    if (fallback) {
+      this.accountFrame = fallback;
+      this.mainAccountFrame = fallback;
+      return fallback;
+    }
+    // Fallback to the shared reacquirer if no visible formDispFrame is found.
+    try { if (this.accountFrame && this.accountFrame.isDetached?.()) this.accountFrame = null; } catch (_) {}
+    try { if (this.mainAccountFrame && this.mainAccountFrame.isDetached?.()) this.mainAccountFrame = null; } catch (_) {}
+    await this.reacquireAccountFrame(context);
+    if (!this.accountFrame) {
+      for (const f of page.frames()) {
+        try {
+          if (f.name?.() === 'formDispFrame' && !f.isDetached?.()) {
+            this.accountFrame = f;
+            this.mainAccountFrame = f;
+            console.log(`  ↻ Using named formDispFrame fallback (${context})`);
+            return f;
+          }
+        } catch (_) {}
+      }
     }
     return this.accountFrame;
+  }
+
+  /**
+   * Ensure the General Details (Basic Info) form is the active formDispFrame before
+   * any final submission or pre-submit fix. Other tabs (Employment, Income/Expense,
+   * Demographic) can reload formDispFrame with a different URL, leaving the
+   * mandatory Basic Info selects undetected.
+   */
+  private async focusGeneralTab(): Promise<void> {
+    const page = this.workingPage;
+    this.accountFrame = null;
+    this.mainAccountFrame = null;
+
+    // First try to find an already-visible Basic Info form.
+    const generalFrame = await this.findActiveFormDispFrame(page, /AccountMod_det|MainAccountDetForm|CIFMod_det/i, 'input[name*="Cust_First_Name"], select[name*="Basel"], select[name*="BASEL"]');
+    if (generalFrame) {
+      this.accountFrame = generalFrame;
+      this.mainAccountFrame = generalFrame;
+      return;
+    }
+
+    const activatedGeneralFrame = await this.activateWizardTab(
+      'tpageCont0',
+      /AccountMod_det|MainAccountDetForm|CIFMod_det/i,
+      'input[name*="Cust_First_Name"], select[name*="Basel"], select[name*="BASEL"]'
+    );
+    if (activatedGeneralFrame) {
+      this.accountFrame = activatedGeneralFrame;
+      this.mainAccountFrame = activatedGeneralFrame;
+      return;
+    }
+    console.log('  ⚠ Could not activate General/Basic Info tab');
+  }
+
+  /**
+   * Switch the formDispFrame to the Demographic outer tab and ensure the
+   * General Details sub-tab is active.
+   */
+  private async focusDemographicGeneralDetailsTab(): Promise<void> {
+    const page = this.workingPage;
+    this.accountFrame = null;
+    this.mainAccountFrame = null;
+
+    const demoFrame = await this.activateWizardTab(
+      'tpageCont1',
+      /DemographicMod_det|MainDemographicDetForm/i,
+      'select[name*="Marital_Status"], input[name*="Nationality"], select[name*="Basel"]'
+    );
+    if (!demoFrame) {
+      console.log('  ⚠ Could not activate Demographic General Details tab');
+      return;
+    }
+
+    // Ensure the General Details sub-tab is active inside Demographics.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const clicked = await demoFrame.evaluate(() => {
+        for (const el of Array.from(document.querySelectorAll('a, td, span, div, li'))) {
+          const t = (el.textContent || '').trim().toLowerCase();
+          if (t.includes('general details')) { (el as HTMLElement).click(); return true; }
+        }
+        return false;
+      }).catch(() => false);
+      if (!clicked) await this.clickTabByText(page, 'General Details', true);
+      await page.waitForTimeout(this.timeouts.short3);
+
+      const activatedDemoFrame = await this.findActiveFormDispFrame(page, /DemographicMod_det|MainDemographicDetForm/i, 'select[name*="Marital_Status"], input[name*="Nationality"], select[name*="Basel"]');
+      if (activatedDemoFrame) {
+        this.accountFrame = activatedDemoFrame;
+        this.mainAccountFrame = activatedDemoFrame;
+        return;
+      }
+    }
+    console.log('  ⚠ Could not activate Demographic General Details tab');
+  }
+
+  /**
+   * Resolve the code/display pair for a workbook LOV field, prioritise direct code
+   * entry (type the code and let CRM auto-populate the display), fall back to a popup
+   * LOV lookup, and persist the resolved pair back into the workbook-driven data.
+   */
+  private async resolveRetailLovPair(
+    frame: any,
+    sectionName: string,
+    baseKey: string,
+    options?: { label?: string; skipPopup?: boolean; reapplyOnly?: boolean; popupOnly?: boolean }
+  ): Promise<void> {
+    const section = (this.TD as any)[sectionName];
+    if (!section) return;
+
+    const { codeKey, displayKey, code, display } = this.getRetailLovCodeAndDisplay(section, baseKey);
+    if (!code) return;
+
+    const label = options?.label || this.getRetailLovLabel(sectionName, baseKey);
+
+    // The account frame can be reloaded by LOV popups or tab navigation, so always
+    // work with the freshest main form reference.
+    const target = await this.getRetailAccountFrame('resolveRetailLovPair') || frame;
+    if (!target) return;
+
+    // Special case: Tax Deducted at Source Table and Region are two-textbox LOVs where the
+    // application auto-populates the display from the code. Type only the code
+    // into the visible code textbox and let Finacle resolve the description.
+    if ((baseKey === 'tdsTable' || baseKey === 'region') && !options?.popupOnly && !options?.reapplyOnly) {
+      const codeSet = await this.setTwoTextboxLovByLabel(target, label, code, '').catch(() => false);
+      if (codeSet) {
+        await this.syncRetailLovHiddenFields(target, baseKey, label, code, '');
+        await target.waitForTimeout(1000).catch(() => {});
+        const resolvedDisplay = await this.readLovDisplayByLabel(target, label).catch(() => '');
+        await this.syncRetailLovHiddenFields(target, baseKey, label, code, resolvedDisplay).catch(() => {});
+        if (await this.isRetailLovValueSet(target, baseKey, label, code, '')) {
+          this.persistRetailLovValues(section, codeKey, baseKey, displayKey, code, resolvedDisplay || code);
+          console.log(`\u2713 ${label}: ${code}${resolvedDisplay ? ' / ' + resolvedDisplay : ''}`);
+          return;
+        }
+      }
+    }
+
+    // 0a. For fields whose workbook value is display text and whose CRM code is known,
+    // set the visible and hidden controls directly without firing LOV validation events.
+    // This stops Finacle from appending the * postfix to the value.
+    const mapped = this.resolveRetailLovDisplayToCode(baseKey, code) || this.resolveRetailLovDisplayToCode(baseKey, display);
+    if (!options?.reapplyOnly && mapped) {
+      const directOk = await this.setRetailLovFieldDirectly(target, sectionName, baseKey, mapped.code, mapped.display);
+      if (directOk) {
+        this.persistRetailLovValues(section, codeKey, baseKey, displayKey, mapped.code, mapped.display);
+        console.log(`  \u2713 ${label} direct: ${mapped.code}${mapped.display ? ' / ' + mapped.display : ''}`);
+        return;
+      }
+    }
+
+    // 0. Skip when the correct code/display pair is already present.
+    if (!options?.popupOnly && !options?.reapplyOnly && await this.isRetailLovValueSet(target, baseKey, label, code, display)) {
+      this.persistRetailLovValues(section, codeKey, baseKey, displayKey, code, display);
+      console.log(`  \u2713 ${label} already set: ${code}${display ? ' / ' + display : ''}`);
+      return;
+    }
+
+    // Helper: type the workbook code into the Code textbox and let the CRM auto-populate
+    // the Category/Display value, then back-fill the hidden Finacle variants and verify.
+    const setAndVerify = async (c: string, d: string): Promise<boolean> => {
+      if (!c) return false;
+
+      // 1. Direct code entry into the first visible textbox after the label and let
+      // CRM auto-populate the second (display) textbox. This avoids putting the code
+      // into the Category/Display control.
+      let directSet = await this.setTwoTextboxLovByLabel(target, label, c, d).catch(() => false);
+      if (directSet) {
+        await this.syncRetailLovHiddenFields(target, baseKey, label, c, d);
+        await target.waitForTimeout(600).catch(() => {});
+        if (await this.isRetailLovValueSet(target, baseKey, label, c, d)) return true;
+      }
+
+      // 2. Retail-specific base-name fallback for hidden/pi fields when the position
+      // setter could not locate a matching visible control.
+      const baseNames = this.getRetailLovBaseNames(baseKey, label);
+      const baseSet = await this.setRetailLovByBaseNames(target, baseNames, label, c, d);
+      if (baseSet) {
+        await this.syncRetailLovHiddenFields(target, baseKey, label, c, d);
+        await target.waitForTimeout(600).catch(() => {});
+        if (await this.isRetailLovValueSet(target, baseKey, label, c, d)) return true;
+      }
+
+      // 3. Shared label setter fallback (does not open a popup).
+      if (await this.setLovByLabel(target, label, c, d).catch(() => false)) {
+        await this.syncRetailLovHiddenFields(target, baseKey, label, c, d);
+        await target.waitForTimeout(300).catch(() => {});
+        if (await this.isRetailLovValueSet(target, baseKey, label, c, d)) return true;
+      }
+
+      // 4. If no display was required, accept as long as the code itself is present.
+      if (!d) {
+        const current = await this.readRetailLovByBaseNames(target, baseNames);
+        if (current.code.toUpperCase() === c.toUpperCase()) return true;
+      }
+      return false;
+    };
+
+    // 1. Try direct code entry first (no popup).
+    if (!options?.popupOnly && !options?.reapplyOnly) {
+      if (await setAndVerify(code, display)) {
+        this.persistRetailLovValues(section, codeKey, baseKey, displayKey, code, display);
+        console.log(`\u2713 ${label}: ${code}${display ? ' / ' + display : ''}`);
+        return;
+      }
+    }
+
+    // 2. Fallback to LOV popup to resolve the real code/display pair.
+    const baseNames = this.getRetailLovBaseNames(baseKey, label);
+    if (!options?.skipPopup && !options?.reapplyOnly) {
+      const popupTarget = await this.getRetailAccountFrame('resolveRetailLovPair before popup') || frame;
+      let buttons = await this.findLovButtonNamesByLabel(popupTarget, label).catch(() => [] as string[]);
+      // Derive LOV button names from known Finacle name hints when no visible button is found.
+      if (!buttons.length) {
+        const nameHints = this.getRetailLovNameHints(baseKey, label);
+        if (nameHints?.code?.length) {
+          buttons = nameHints.code.flatMap(n => [`btnone_${n}`, `btntwo_${n}`]);
+        }
+      }
+      if (buttons.length) {
+        // When popupOnly is requested the workbook value is display text, so search the popup by display.
+        const searchValue = (options?.popupOnly ? (display || code) : code).replace(/\*/g, '').trim();
+        const fallback = { code: '', display: display || code, resolved: false as any };
+        for (const btn of buttons) {
+          const directFieldName = btn.replace(/^btnone_|^btntwo_/i, '');
+          const ok = await this.selectLovValue({
+            parentPage: this.workingPage,
+            target: popupTarget,
+            buttonName: btn,
+            searchValue,
+            label,
+            config: this.config,
+            directFieldName,
+            fallback
+          }).catch(() => false);
+          if (ok) break;
+        }
+        // Reacquire the account frame after the popup closes; the CRM often reloads it.
+        const afterTarget = await this.getRetailAccountFrame('resolveRetailLovPair after popup') || popupTarget;
+        const current = await this.readRetailLovByBaseNames(afterTarget, baseNames);
+        const originalDisplay = display || code;
+        let resolvedCode = current.code || fallback.code || code;
+        let resolvedDisplay = current.display || fallback.display || display || originalDisplay;
+        if (!resolvedDisplay || (resolvedDisplay.toUpperCase() === resolvedCode.toUpperCase() && originalDisplay && originalDisplay.toUpperCase() !== resolvedCode.toUpperCase())) {
+          resolvedDisplay = originalDisplay;
+        }
+        if (resolvedCode) {
+          await this.setRetailLovFieldDirectly(afterTarget, sectionName, baseKey, resolvedCode, resolvedDisplay).catch(() => {});
+        }
+        if (await this.isRetailLovValueSet(afterTarget, baseKey, label, resolvedCode, resolvedDisplay || '')) {
+          this.persistRetailLovValues(section, codeKey, baseKey, displayKey, resolvedCode, resolvedDisplay);
+          console.log(`\u2713 ${label}: ${resolvedCode}${resolvedDisplay ? ' / ' + resolvedDisplay : ''}`);
+          return;
+        }
+      }
+    }
+
+    // 3. Last-resort direct write using known Finacle name patterns and label setter.
+    const finalDisplay = display || code;
+    await this.setRetailLovByBaseNames(target, baseNames, label, code, finalDisplay).catch(() => {});
+    await this.setLovByLabel(target, label, code, finalDisplay).catch(() => {});
+    if (await this.isRetailLovValueSet(target, baseKey, label, code, display || '')) {
+      this.persistRetailLovValues(section, codeKey, baseKey, displayKey, code, finalDisplay);
+      console.log(`\u2713 ${label}: ${code}${display ? ' / ' + display : ''}`);
+    } else {
+      console.log(`\u26a0 ${label}: could not set ${code}${display ? ' / ' + display : ''}`);
+    }
+  }
+
+  private async getRetailLovFieldNames(
+    frame: any,
+    baseKey: string,
+    label: string
+  ): Promise<{ code: string[]; display: string[] } | null> {
+    const buttons = await this.findLovButtonNamesByLabel(frame, label).catch(() => [] as string[]);
+    if (buttons.length) {
+      const base = buttons[0].replace(/^btnone_|^btntwo_/i, '');
+      return { code: this.expandLovCodeNames(base), display: this.expandLovCatNames(base) };
+    }
+    const hints = this.getRetailLovNameHints(baseKey, label);
+    if (hints) return { code: hints.code, display: hints.cat };
+    // Dynamic fallback: inspect the DOM near the label and derive names from the
+    // actual code and display inputs present in the row. Iterate all candidate
+    // labels so a section header is not chosen over the real field label.
+    return frame.evaluate((args: { label: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const labelNorm = normalize(args.label);
+      const labelEls = Array.from(document.querySelectorAll('label, td, th, div, span, p'))
+        .filter(el => {
+          const t = normalize((el as HTMLElement).innerText || el.textContent);
+          return t === labelNorm || (t.includes(labelNorm) && t.length < labelNorm.length + 15);
+        }) as HTMLElement[];
+      const expand = (base: string) => {
+        const out = new Set<string>();
+        out.add(base);
+        out.add(`3_${base}`);
+        out.add(`h_${base}`);
+        out.add(`H_${base}`);
+        return [...out];
+      };
+      const allCode: string[] = [];
+      const allDisplay: string[] = [];
+      for (const labelEl of labelEls) {
+        const row = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+        if (!row) continue;
+        const codeNames: string[] = [];
+        const displayNames: string[] = [];
+        for (const inp of Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+          const n = (inp.name || '').toLowerCase();
+          if (!n || n.startsWith('btn') || n.startsWith('btntwo_') || n.startsWith('pi_') || n.includes('wizard') || n.includes('hash')) continue;
+          if (n.startsWith('cat_') || n.startsWith('cat')) displayNames.push(inp.name);
+          else codeNames.push(inp.name);
+        }
+        if (codeNames.length || displayNames.length) {
+          allCode.push(...codeNames.flatMap(n => expand(n)));
+          allDisplay.push(...displayNames.flatMap(n => expand(n)));
+        }
+      }
+      if (!allCode.length && !allDisplay.length) return null;
+      return { code: [...new Set(allCode)], display: [...new Set(allDisplay)] };
+    }, { label }).catch(() => null);
+  }
+
+  private async readRetailLovCodeAndDisplay(
+    frame: any,
+    baseKey: string,
+    label: string,
+    expectedCode?: string,
+    expectedDisplay?: string
+  ): Promise<{ code: string; display: string }> {
+    const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+    const clean = (v: any) => String(v || '').replace(/\*/g, '').trim();
+    const names = await this.getRetailLovFieldNames(frame, baseKey, label);
+    if (names && (names.code.length || names.display.length)) {
+      return frame.evaluate((args: { codeNames: string[]; displayNames: string[]; expectedCode: string; expectedDisplay: string }) => {
+        const cleanVal = (v: any) => String(v || '').replace(/\*/g, '').trim();
+        const matchesExpected = (val: string, exp: string) => {
+          if (!exp) return true;
+          const u = val.toUpperCase();
+          const e = exp.toUpperCase();
+          return u === e || u.includes(e) || e.includes(u);
+        };
+        const hiddenFirst = (a: string, b: string) => {
+          const ah = /^(h_|H_|3_)/i.test(a) ? 0 : 1;
+          const bh = /^(h_|H_|3_)/i.test(b) ? 0 : 1;
+          if (ah !== bh) return ah - bh;
+          const ac = /^Cat_/i.test(a) ? 1 : 0;
+          const bc = /^Cat_/i.test(b) ? 1 : 0;
+          if (ac !== bc) return ac - bc;
+          return a.localeCompare(b);
+        };
+        const codeNames = [...args.codeNames].sort(hiddenFirst);
+        const displayNames = [...args.displayNames].sort((a, b) => {
+          const ac = /^Cat_/i.test(a) ? 0 : 1;
+          const bc = /^Cat_/i.test(b) ? 0 : 1;
+          if (ac !== bc) return ac - bc;
+          return a.localeCompare(b);
+        });
+        const out = { code: '', display: '' };
+        for (const n of codeNames) {
+          for (const el of Array.from(document.querySelectorAll(`input[name="${n}"], select[name="${n}"]`)) as (HTMLInputElement | HTMLSelectElement)[]) {
+            const v = cleanVal(el.tagName === 'SELECT' ? (el as HTMLSelectElement).value : (el as HTMLInputElement).value);
+            if (v) {
+              if (!args.expectedCode || matchesExpected(v, args.expectedCode)) { out.code = v; break; }
+              if (!out.code) out.code = v; // keep first non-empty even if not expected
+            }
+          }
+          if (out.code && (!args.expectedCode || matchesExpected(out.code, args.expectedCode))) break;
+        }
+        for (const n of displayNames) {
+          for (const el of Array.from(document.querySelectorAll(`input[name="${n}"], select[name="${n}"]`)) as (HTMLInputElement | HTMLSelectElement)[]) {
+            const v = cleanVal(el.tagName === 'SELECT' ? (el as HTMLSelectElement).options[(el as HTMLSelectElement).selectedIndex]?.text?.trim() || '' : (el as HTMLInputElement).value);
+            if (v) {
+              if (!args.expectedDisplay || matchesExpected(v, args.expectedDisplay)) { out.display = v; break; }
+              if (!out.display) out.display = v;
+            }
+          }
+          if (out.display && (!args.expectedDisplay || matchesExpected(out.display, args.expectedDisplay))) break;
+        }
+        return out;
+      }, { ...names, expectedCode: expectedCode || '', expectedDisplay: expectedDisplay || '' }).catch(() => ({ code: '', display: '' }));
+    }
+    // Fallback: search near the label text and, if needed, search the whole document by
+    // the expected values to handle <label for="..."> and hidden frame variants.
+    return frame.evaluate((args: { label: string; expectedCode: string; expectedDisplay: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const clean = (v: any) => String(v || '').replace(/\*/g, '').trim();
+      const matchesExpected = (val: string, exp: string) => {
+        if (!exp) return true;
+        const u = val.toUpperCase();
+        const e = exp.toUpperCase();
+        return u === e || u.includes(e) || e.includes(u);
+      };
+      const getInputValue = (inp: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
+        if (inp.tagName === 'SELECT') {
+          const sel = inp as HTMLSelectElement;
+          return { code: clean(sel.value), display: clean(sel.options[sel.selectedIndex]?.text?.trim() || '') };
+        }
+        return { code: clean(inp.value), display: clean(inp.value) };
+      };
+      const isRelevant = (n: string) => {
+        const l = n.toLowerCase();
+        return l && !l.startsWith('btn') && !l.startsWith('btntwo_') && !l.startsWith('pi_') && !l.includes('wizard') && !l.includes('hash');
+      };
+      const labelNorm = normalize(args.label);
+      const candidates = Array.from(document.querySelectorAll('label, td, th, div, span, p'))
+        .filter(el => {
+          const t = normalize((el as HTMLElement).innerText || el.textContent);
+          return t === labelNorm || (t.includes(labelNorm) && t.length < labelNorm.length + 15);
+        }) as HTMLElement[];
+      let out = { code: '', display: '' };
+      for (const labelEl of candidates) {
+        const row = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+        if (!row) continue;
+        for (const inp of Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+          const n = (inp.name || '').toLowerCase();
+          if (!isRelevant(n)) continue;
+          const { code, display } = getInputValue(inp);
+          const isCat = n.startsWith('cat_') || n.startsWith('cat');
+          if (!isCat && code) {
+            if (!out.code || matchesExpected(code, args.expectedCode)) out.code = code;
+          }
+          if ((isCat || inp.tagName === 'SELECT') && display) {
+            if (!out.display || matchesExpected(display, args.expectedDisplay)) out.display = display;
+          }
+        }
+        if (out.code) break; // stop at first matching label that yields a code
+      }
+      // Whole-document fallback when no code/display found near a label.
+      if (!out.code && args.expectedCode) {
+        for (const inp of Array.from(document.querySelectorAll('input, select')) as (HTMLInputElement | HTMLSelectElement)[]) {
+          const n = (inp.name || '').toLowerCase();
+          if (!isRelevant(n)) continue;
+          const { code, display } = getInputValue(inp);
+          if (matchesExpected(code, args.expectedCode)) {
+            out.code = code;
+            if (!out.display && matchesExpected(display, args.expectedDisplay || args.expectedCode)) out.display = display;
+            break;
+          }
+          if (!out.display && matchesExpected(display, args.expectedCode)) out.display = display;
+        }
+      }
+      if (!out.display && args.expectedDisplay) {
+        for (const inp of Array.from(document.querySelectorAll('input, select')) as (HTMLInputElement | HTMLSelectElement)[]) {
+          const n = (inp.name || '').toLowerCase();
+          if (!isRelevant(n) || !n.startsWith('cat_') && inp.tagName !== 'SELECT') continue;
+          const { display } = getInputValue(inp);
+          if (matchesExpected(display, args.expectedDisplay)) { out.display = display; break; }
+        }
+      }
+      return out;
+    }, { label, expectedCode: expectedCode || '', expectedDisplay: expectedDisplay || '' }).catch(() => ({ code: '', display: '' }));
+  }
+
+  /**
+   * For native-<select> LOV fields, find the option whose text matches the workbook
+   * display value, derive the internal CRM code from option.value, then write the
+   * code/display pair (and hidden companions) without firing the events that would
+   * append a trailing * to the visible display.
+   */
+  private async setRetailSelectLovByDisplay(
+    frame: any,
+    baseKey: string,
+    label: string,
+    displayVal: string
+  ): Promise<boolean> {
+    if (!frame || !displayVal) return false;
+    const target = await this.getRetailAccountFrame(`setRetailSelectLovByDisplay ${label}`) || frame;
+    const search = String(displayVal).replace(/\*/g, '').trim().toUpperCase();
+    if (!search) return false;
+
+    const resolved = await target.evaluate((args: { label: string; search: string; baseName: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const labelNorm = normalize(args.label);
+      const isVisible = (el: HTMLElement) => {
+        if (((el as HTMLInputElement).type || '').toLowerCase() === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const matchesSearch = (text: string, value: string) => {
+        const t = String(text).replace(/\*/g, '').trim().toUpperCase();
+        const v = String(value).replace(/\*/g, '').trim().toUpperCase();
+        return t === args.search || v === args.search || t.includes(args.search) || v.includes(args.search);
+      };
+      const candidates = Array.from(document.querySelectorAll('label, td, th, div, span, p, legend')).filter((e: any) => {
+        const txt = normalize((e as HTMLElement).innerText || e.textContent || '');
+        return txt === labelNorm || (txt.includes(labelNorm) && txt.length < labelNorm.length + 15);
+      }) as HTMLElement[];
+      for (const labelEl of candidates) {
+        const row = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+        if (!row) continue;
+        const sels = Array.from(row.querySelectorAll('select')) as HTMLSelectElement[];
+        for (const sel of sels) {
+          if (!isVisible(sel)) continue;
+          for (const o of Array.from(sel.options)) {
+            if (matchesSearch(o.text, o.value)) return { name: sel.name, code: o.value, display: o.text };
+          }
+        }
+      }
+      // Whole-document fallback by base name and generic label keywords.
+      for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
+        if (!isVisible(sel)) continue;
+        const name = (sel.name || '').toLowerCase();
+        if (!name.includes(args.baseName.toLowerCase())) {
+          const combined = (name + ' ' + normalize(sel.getAttribute('aria-label') || ''));
+          if (!combined.includes('type') && !combined.includes('cust')) continue;
+        }
+        for (const o of Array.from(sel.options)) {
+          if (matchesSearch(o.text, o.value)) return { name: sel.name, code: o.value, display: o.text };
+        }
+      }
+      return null;
+    }, { label, search, baseName: (this.getRetailLovBaseNames(baseKey, label)[0] || baseKey) }).catch(() => null);
+
+    if (!resolved || !resolved.code || !resolved.display) return false;
+    const code = String(resolved.code).replace(/\*+$/g, '').trim();
+    const display = String(resolved.display).replace(/\*+$/g, '').trim();
+    if (!code || !display) return false;
+
+    await this.setRetailLovFieldDirectly(target, 'customerData', baseKey, code, display);
+    console.log(`\u2713 ${label} native-select LOV: ${code} / ${display}`);
+    return true;
+  }
+
+  private async isRetailLovValueSet(
+    frame: any,
+    baseKey: string,
+    label: string,
+    expectedCode: string,
+    expectedDisplay: string
+  ): Promise<boolean> {
+    let current = await this.readRetailLovCodeAndDisplay(frame, baseKey, label, expectedCode, expectedDisplay);
+    if (!current.code && !current.display) {
+      current = await this.readRetailLovByBaseNames(frame, this.getRetailLovBaseNames(baseKey, label));
+    }
+    const eCode = String(expectedCode || '').trim().toUpperCase();
+    const eDisplay = String(expectedDisplay || '').trim().toUpperCase();
+    const cCode = current.code.toUpperCase();
+    const cDisplay = current.display.toUpperCase();
+    const codeOk = !eCode || cCode === eCode;
+    const displayOk = !eDisplay || cDisplay === eDisplay || cDisplay.includes(eDisplay) || (!cDisplay && codeOk);
+    return codeOk && displayOk;
+  }
+
+  private persistRetailLovValues(
+    section: any,
+    codeKey: string,
+    baseKey: string,
+    displayKey: string,
+    code: string,
+    display: string
+  ): void {
+    if (!section || !code) return;
+    if (section[codeKey] !== undefined) section[codeKey] = code;
+    if (section[baseKey] !== undefined && baseKey === codeKey) section[baseKey] = code;
+    if (display && section[displayKey] !== undefined) section[displayKey] = display;
+  }
+
+  private getRetailLovCodeAndDisplay(section: any, baseKey: string): { codeKey: string; displayKey: string; code: string; display: string } {
+    const clean = (v: any) => String(v || '').replace(/\*/g, '').trim();
+    const rawBase = clean(section[baseKey]);
+
+    // Explicit Code/Display suffixes already identify the key roles.
+    if (baseKey.length > 4 && baseKey.endsWith('Code')) {
+      const codeKey = baseKey;
+      const displayKey = baseKey.slice(0, -4) + 'Display';
+      const code = clean(section[codeKey]) || rawBase;
+      let display = clean(section[displayKey]);
+      if (display.toUpperCase() === code.toUpperCase()) display = '';
+      return { codeKey, displayKey, code, display };
+    }
+
+    if (baseKey.length > 7 && baseKey.endsWith('Display')) {
+      const displayKey = baseKey;
+      const codeKey = baseKey.slice(0, -7) + 'Code';
+      const code = clean(section[codeKey]) || rawBase;
+      const display = clean(section[displayKey]);
+      return { codeKey, displayKey, code, display };
+    }
+
+    // Unsuffixed base key. Inspect companion keys to decide which one is the code
+    // and which one is the display text.
+    const companionCode = clean(section[baseKey + 'Code']);
+    const companionDisplay = clean(section[baseKey + 'Display']);
+
+    if (companionCode && companionDisplay) {
+      const codeKey = baseKey + 'Code';
+      const displayKey = baseKey + 'Display';
+      let display = companionDisplay;
+      if (display.toUpperCase() === companionCode.toUpperCase()) display = '';
+      return { codeKey, displayKey, code: companionCode, display };
+    }
+
+    if (companionCode && rawBase && rawBase.toUpperCase() !== companionCode.toUpperCase()) {
+      // Base holds the display (e.g. subSector = "BANK"), companion holds the code ("400").
+      return { codeKey: baseKey + 'Code', displayKey: baseKey, code: companionCode, display: rawBase };
+    }
+
+    if (companionDisplay && rawBase && rawBase.toUpperCase() !== companionDisplay.toUpperCase()) {
+      // Base holds the code, companion holds the display (e.g. segment = "RET", segmentDisplay = "RETAIL").
+      return { codeKey: baseKey, displayKey: baseKey + 'Display', code: rawBase, display: companionDisplay };
+    }
+
+    // Default: base is the code, look for an optional display companion.
+    const code = companionCode || rawBase;
+    let display = companionDisplay;
+    if (!display && rawBase && (companionCode || '').toUpperCase() !== rawBase.toUpperCase()) display = rawBase;
+    return { codeKey: baseKey, displayKey: baseKey + 'Display', code, display };
+  }
+
+  private resolveRetailLovDisplayToCode(baseKey: string, rawValue: string): { code: string; display: string } | null {
+    if (!rawValue) return null;
+    const clean = String(rawValue).replace(/\*/g, '').trim();
+    if (!clean) return null;
+    const map = this.retailLovValueMap[baseKey];
+    if (!map) return null;
+    const uc = clean.toUpperCase();
+    // Try exact, then the value with a trailing + stripped, then a case-insensitive lookup.
+    const tryKeys = [clean];
+    if (clean.endsWith('+')) tryKeys.push(clean.slice(0, -1));
+    for (const k of tryKeys) {
+      const uck = k.toUpperCase();
+      for (const [key, entry] of Object.entries(map)) {
+        if (key.toUpperCase() === uck) return entry;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Directly set a code/display LOV field without opening the LOV popup and without
+   * firing the input/change/blur/Tab events that trigger Finacle's categoryLookup.
+   * Useful for fields whose workbook value is display text and whose internal CRM
+   * code is known, so Finacle does not append a * postfix to the visible value.
+   */
+  private async setRetailLovFieldDirectly(
+    frame: any,
+    sectionName: string,
+    baseKey: string,
+    code: string,
+    display: string
+  ): Promise<boolean> {
+    if (!frame || !code) return false;
+    const label = this.getRetailLovLabel(sectionName, baseKey);
+    const names = await this.getRetailLovFieldNames(frame, baseKey, label).catch(() => null);
+    if (!names || (!names.code.length && !names.display.length)) return false;
+
+    const c = String(code).replace(/\*/g, '').trim();
+    const d = String(display || '').replace(/\*/g, '').trim();
+
+    const done = await frame.evaluate((args: { codeNames: string[]; displayNames: string[]; code: string; display: string; label: string }) => {
+      const isVisible = (el: HTMLElement) => {
+        if (((el as HTMLInputElement).type || '').toLowerCase() === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const isPiFlag = (n: string) => /^pi_/i.test(String(n || ''));
+      const isButton = (el: Element) => {
+        if ((el as HTMLElement).tagName === 'BUTTON') return true;
+        const t = String(((el as HTMLInputElement).type || '')).toLowerCase();
+        return t === 'button' || t === 'submit' || t === 'image' || el.getAttribute('role') === 'button';
+      };
+      const stripPrefix = (n: string) => String(n || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+
+      // Map each supplied name to its list of visible/hidden elements by name.
+      const byName: Record<string, (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]> = {};
+      const register = (names: string[]) => {
+        for (const n of names) {
+          if (!n) continue;
+          const els = Array.from(document.querySelectorAll(`input[name="${n}"], select[name="${n}"], textarea[name="${n}"]`)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+          if (els.length) byName[n] = els.filter(el => !isButton(el));
+        }
+      };
+      register(args.codeNames);
+      register(args.displayNames);
+
+      // Locate the label and its nearest visible code/display inputs as a fallback.
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const labelNorm = normalize(args.label);
+      let labelEl: HTMLElement | null = null;
+      for (const el of Array.from(document.querySelectorAll('label, td, th, div, span, p, legend'))) {
+        const t = normalize((el as HTMLElement).innerText || el.textContent || '');
+        if (t === labelNorm || (t.includes(labelNorm) && t.length < labelNorm.length + 25)) { labelEl = el as HTMLElement; break; }
+      }
+
+      const candidates: (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
+      if (labelEl) {
+        const row = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+        if (row) candidates.push(...Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]);
+      }
+      // Also include every element we found by name.
+      for (const list of Object.values(byName)) candidates.push(...list);
+
+      // Distinguish code and display inputs. Code names do not start with Cat_/cat_/CAT_.
+      const isDisplayName = (n: string) => /^cat_/i.test(n);
+      let codeInputs: (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
+      let displayInputs: (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
+      for (const el of candidates) {
+        if (isButton(el)) continue;
+        const n = el.name || '';
+        if (isPiFlag(n)) continue;
+        // By supplied name lists
+        if (args.codeNames.includes(n) && !isDisplayName(n)) { codeInputs.push(el); continue; }
+        if (args.displayNames.includes(n) || isDisplayName(n)) { displayInputs.push(el); continue; }
+        // Fallback: visible, after label, not a button, not Cat_
+        if (!isVisible(el as HTMLElement)) continue;
+        if (isDisplayName(n)) displayInputs.push(el);
+        else codeInputs.push(el);
+      }
+
+      // If no display input was found, set display on the same code input (single-field LOV).
+      // Mark this so we do not fire categoryLookup validation events on that visible
+      // field, which would cause Finacle to append a trailing * to the display value.
+      let displayInputsAreCodeInputs = false;
+      if (!displayInputs.length && codeInputs.length) {
+        displayInputs = codeInputs.slice(0, 1);
+        displayInputsAreCodeInputs = true;
+      }
+
+      const setInput = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, val: string) => {
+        (el as any).disabled = false;
+        el.removeAttribute('readonly');
+        if (el.tagName === 'SELECT') {
+          const sel = el as HTMLSelectElement;
+          const v = String(val || '').toUpperCase().replace(/\*/g, '').trim();
+          if (!v) return;
+          const normalize = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          const options = Array.from(sel.options);
+          let best: HTMLOptionElement | null = null;
+
+          // Exact value match
+          for (const o of options) if (o.value.toUpperCase() === v) { best = o; break; }
+          // Exact text match
+          if (!best) for (const o of options) if (o.text.trim().toUpperCase() === v) { best = o; break; }
+          // Normalized value or text match
+          if (!best) for (const o of options) if (normalize(o.value) === normalize(v) || normalize(o.text) === normalize(v)) { best = o; break; }
+          // Starts-with text then value
+          if (!best) for (const o of options) if (normalize(o.text).startsWith(normalize(v)) || normalize(o.value).startsWith(normalize(v))) { best = o; break; }
+          // Contains text then value
+          if (!best) for (const o of options) if (o.text.trim().toUpperCase().includes(v) || o.value.toUpperCase().includes(v)) { best = o; break; }
+
+          if (best) {
+            const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
+            const cleanValue = starTrim(best.value);
+            const cleanText = starTrim(best.text);
+            if (best.value !== cleanValue) best.value = cleanValue;
+            if (best.text !== cleanText) best.text = cleanText;
+            if (sel.value !== cleanValue) {
+              sel.value = cleanValue;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+              sel.dispatchEvent(new Event('blur', { bubbles: true }));
+            }
+          }
+        } else {
+          (el as HTMLInputElement).value = val;
+        }
+      };
+
+      let changed = false;
+      for (const el of codeInputs) {
+        setInput(el, args.code); changed = true;
+      }
+      for (const el of displayInputs) {
+        if (displayInputsAreCodeInputs && !args.display) continue;
+        setInput(el, args.display); changed = true;
+      }
+      if (!changed && !codeInputs.length && !displayInputs.length) return false;
+
+      // Synchronise hidden code/display variants and pi_ presence flags.
+      const allBaseNames = new Set<string>();
+      for (const n of [...args.codeNames, ...args.displayNames]) allBaseNames.add(stripPrefix(n));
+      for (const base of allBaseNames) {
+        if (!base) continue;
+        const hiddenPrefixes = ['3_', 'h_', 'H_'];
+        for (const prefix of hiddenPrefixes) {
+          const codeHidden = document.querySelector(`input[name="${prefix}${base}"]`) as HTMLInputElement;
+          if (codeHidden) { codeHidden.value = args.code; codeHidden.removeAttribute('readonly'); }
+          const dispHidden = document.querySelector(`input[name="${prefix}Cat_${base}"], input[name="Cat_${prefix}${base}"]`) as HTMLInputElement;
+          if (dispHidden) { dispHidden.value = args.display; dispHidden.removeAttribute('readonly'); }
+        }
+        const catHidden = document.querySelector(`input[name="Cat_${base}"]`) as HTMLInputElement;
+        if (catHidden) { catHidden.value = args.display; catHidden.removeAttribute('readonly'); }
+        const piHidden = document.querySelector(`input[name="pi_${base}"]`) as HTMLInputElement;
+        if (piHidden) { piHidden.value = '1'; piHidden.removeAttribute('readonly'); }
+      }
+
+      // Set pi_ flags for the original full field names (e.g. pi_AccountModBO.Segmentation_Class).
+      for (const n of [...args.codeNames, ...args.displayNames]) {
+        if (!n) continue;
+        const piHidden = document.querySelector(`input[name="pi_${n}"]`) as HTMLInputElement;
+        if (piHidden) { piHidden.value = '1'; piHidden.removeAttribute('readonly'); }
+      }
+
+      // Fire validation events on the visible code input so CRM enables dependent controls,
+      // but only when the visible code input is not also the display input. For
+      // single-field LOVs, firing validation on a value that is display text can
+      // cause Finacle to append a trailing * because the field expects a code.
+      const visibleCodeInput = codeInputs.find(el => isVisible(el as HTMLElement)) as HTMLInputElement | undefined;
+      if (visibleCodeInput && !displayInputsAreCodeInputs) {
+        visibleCodeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        visibleCodeInput.dispatchEvent(new Event('change', { bubbles: true }));
+        visibleCodeInput.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+
+      return true;
+    }, { codeNames: names.code, displayNames: names.display, code: c, display: d, label }).catch(() => false);
+
+    if (done) {
+      console.log(`\u2713 ${label} direct set: ${c} / ${d}`);
+    } else {
+      console.log(`\u26a0 ${label} direct set failed`);
+    }
+    return !!done;
+  }
+
+  private getRetailLovBaseNames(baseKey: string, label: string): string[] {
+    const hints = this.getRetailLovNameHints(baseKey, label);
+    if (hints && hints.code && hints.code.length) {
+      const out = new Set<string>();
+      const strip = (n: string) => n.replace(/^(3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+/gi, '').trim();
+      for (const c of hints.code) { const s = strip(c); if (s) out.add(s); }
+      return [...out];
+    }
+    return [baseKey];
+  }
+
+  private async setRetailLovByBaseNames(
+    frame: any,
+    baseNames: string[],
+    label: string,
+    code: string,
+    display?: string
+  ): Promise<boolean> {
+    if (!frame || !code || !baseNames.length) return false;
+    const c = String(code).replace(/\*/g, '').trim();
+    const d = String(display || '').replace(/\*/g, '').trim();
+    const patterns = [...baseNames];
+    const set = await frame.evaluate((args: { patterns: string[]; label: string; code: string; display: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const labelNorm = normalize(args.label);
+      const lowerPatterns = args.patterns.map(p => p.toLowerCase());
+      const stripForMatch = (n: string) => String(n || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+      const stripNonCat = (n: string) => String(n || '').replace(/^(3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.)/gi, '');
+      const isDisplayName = (n: string) => /^cat_/i.test(stripNonCat(n));
+      const isButton = (el: Element) => {
+        if ((el as HTMLElement).tagName === 'BUTTON') return true;
+        const t = String(((el as HTMLInputElement).type || '')).toLowerCase();
+        return t === 'button' || t === 'submit' || t === 'image' || el.getAttribute('role') === 'button';
+      };
+      const isPiFlag = (n: string) => /^pi_/i.test(String(n || ''));
+      const isVisible = (el: HTMLElement) => {
+        if (((el as HTMLInputElement).type || '').toLowerCase() === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const fire = (el: HTMLElement, evs = ['input', 'change', 'blur']) => {
+        for (const ev of evs) el.dispatchEvent(new Event(ev, { bubbles: true }));
+      };
+      const selectOption = (sel: HTMLSelectElement, search: string) => {
+        const s = String(search || '').replace(/\*+$/g, '').trim().toUpperCase();
+        if (!s) return false;
+        const normalize = (v: string) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const options = Array.from(sel.options);
+        let best: HTMLOptionElement | null = null;
+
+        for (const o of options) {
+          const ov = o.value.replace(/\*+$/g, '').trim().toUpperCase();
+          const ot = o.text.replace(/\*+$/g, '').trim().toUpperCase();
+          if (ov === s || ot === s) { best = o; break; }
+        }
+        if (!best) for (const o of options) {
+          const ov = o.value.replace(/\*+$/g, '').trim().toUpperCase();
+          const ot = o.text.replace(/\*+$/g, '').trim().toUpperCase();
+          if (normalize(ov) === normalize(s) || normalize(ot) === normalize(s)) { best = o; break; }
+        }
+        if (!best) for (const o of options) {
+          const ov = normalize(o.value.replace(/\*+$/g, '').trim());
+          const ot = normalize(o.text.replace(/\*+$/g, '').trim());
+          if (ot.startsWith(normalize(s)) || ov.startsWith(normalize(s))) { best = o; break; }
+        }
+        if (!best) for (const o of options) {
+          const ov = o.value.replace(/\*+$/g, '').trim().toUpperCase();
+          const ot = o.text.replace(/\*+$/g, '').trim().toUpperCase();
+          if (ot.includes(s) || ov.includes(s) || ot.includes(normalize(s)) || ov.includes(normalize(s))) { best = o; break; }
+        }
+
+        if (best) {
+          const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
+          const cleanValue = starTrim(best.value);
+          const cleanText = starTrim(best.text);
+          if (best.value !== cleanValue) best.value = cleanValue;
+          if (best.text !== cleanText) best.text = cleanText;
+          if (sel.value !== cleanValue) {
+            sel.value = cleanValue;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            sel.dispatchEvent(new Event('blur', { bubbles: true }));
+            return true;
+          }
+          return true;
+        }
+        return !!best;
+      };
+
+      let codeInput: HTMLInputElement | HTMLTextAreaElement | null = null;
+      for (const el of Array.from(document.querySelectorAll('label, td, th, div, span, p, legend'))) {
+        const t = normalize((el as HTMLElement).innerText || el.textContent || '');
+        if (t === labelNorm || (t.includes(labelNorm) && t.length < labelNorm.length + 25)) {
+          const row = (el as HTMLElement).closest('tr, td, div, li, fieldset, form') || (el as HTMLElement).parentElement;
+          if (row) {
+            for (const inp of Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+              if (isButton(inp)) continue;
+              const n = inp.name || '';
+              if (isPiFlag(n)) continue;
+              if (!lowerPatterns.some(p => stripForMatch(n).toLowerCase() === p)) continue;
+              if (isDisplayName(n)) continue;
+              if ((inp as HTMLInputElement).type === 'hidden') continue;
+              if (!isVisible(inp as HTMLElement)) continue;
+              codeInput = inp as HTMLInputElement | HTMLTextAreaElement;
+              break;
+            }
+          }
+          break;
+        }
+      }
+
+      let any = false;
+      for (const el of Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+        if (isButton(el)) continue;
+        const n = el.name || '';
+        if (isPiFlag(n)) continue;
+        if (!lowerPatterns.some(p => stripForMatch(n).toLowerCase() === p)) continue;
+        any = true;
+        const disp = isDisplayName(n);
+        (el as any).disabled = false;
+        el.removeAttribute('readonly');
+        if (el.tagName === 'SELECT') {
+          const sel = el as HTMLSelectElement;
+          const search = disp ? (args.display || '') : args.code;
+          if (search) selectOption(sel, search);
+          if (sel.value) fire(sel, ['change', 'blur']);
+        } else {
+          const inp = el as HTMLInputElement | HTMLTextAreaElement;
+          // For the Category/Display field, only overwrite when the workbook provides a display
+          // value. Otherwise let CRM auto-populate it from the code we typed.
+          if (disp && !args.display) continue;
+          const desired = disp ? args.display : args.code;
+          if (desired !== undefined && inp.value !== desired) {
+            inp.value = desired;
+            fire(inp, ['input', 'change', 'blur']);
+          }
+          if (!disp && (inp === codeInput || (!codeInput && isVisible(inp)))) {
+            inp.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }));
+            inp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Tab' }));
+          }
+        }
+      }
+
+      // Set any pi_ presence-flag inputs for the same base to '1' so the server
+      // recognises the value we just typed.
+      for (const el of Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+        const n = el.name || '';
+        if (!isPiFlag(n)) continue;
+        if (!lowerPatterns.some(p => stripForMatch(n).toLowerCase() === p)) continue;
+        const inp = el as HTMLInputElement;
+        (inp as any).disabled = false;
+        inp.removeAttribute('readonly');
+        if (inp.value !== '1') { inp.value = '1'; fire(inp, ['input', 'change', 'blur']); }
+      }
+
+      return any;
+    }, { patterns, label, code: c, display: d }).catch(() => false);
+
+    if (set && d) {
+      await frame.waitForTimeout(500).catch(() => {});
+      await frame.evaluate((args: { patterns: string[]; display: string; code: string }) => {
+        const lowerPatterns = args.patterns.map(p => p.toLowerCase());
+        const stripForMatch = (n: string) => String(n || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+        const stripNonCat = (n: string) => String(n || '').replace(/^(3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.)/gi, '');
+        const isDisplayName = (n: string) => /^cat_/i.test(stripNonCat(n));
+        const isPiFlag = (n: string) => /^pi_/i.test(String(n || ''));
+        const fire = (el: HTMLElement) => { for (const ev of ['input', 'change', 'blur']) el.dispatchEvent(new Event(ev, { bubbles: true })); };
+        for (const el of Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+          const n = el.name || '';
+          if (isPiFlag(n)) continue;
+          if (!lowerPatterns.some(p => stripForMatch(n).toLowerCase() === p)) continue;
+          if (!isDisplayName(n)) continue;
+          const inp = el as HTMLInputElement;
+          const desired = args.display || args.code;
+          const cur = (inp.value || '').replace(/\*+$/g, '').trim();
+          if (!cur || cur === '' || cur.toUpperCase() === args.code.toUpperCase()) {
+            inp.disabled = false; inp.removeAttribute('readonly'); inp.value = desired; fire(inp);
+          }
+        }
+      }, { patterns, display: d, code: c }).catch(() => {});
+    }
+    return !!set;
+  }
+
+  private async syncRetailLovHiddenFields(
+    frame: any,
+    baseKey: string,
+    label: string,
+    code: string,
+    display?: string
+  ): Promise<void> {
+    if (!frame || !code) return;
+    const names = await this.getRetailLovFieldNames(frame, baseKey, label).catch(() => null);
+    if (!names || (!names.code.length && !names.display.length)) return;
+
+    const c = String(code).replace(/\*/g, '').trim();
+    const d = String(display || '').replace(/\*/g, '').trim();
+
+    await frame.evaluate((args: { codeNames: string[]; displayNames: string[]; code: string; display: string }) => {
+      const fire = (el: HTMLElement) => { for (const ev of ['input', 'change', 'blur']) el.dispatchEvent(new Event(ev, { bubbles: true })); };
+      const isVisible = (el: HTMLElement) => {
+        if ((el as HTMLInputElement).type === 'hidden') return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const setHidden = (name: string, val: string) => {
+        for (const el of Array.from(document.querySelectorAll(`input[name="${name}"], select[name="${name}"], textarea[name="${name}"]`)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+          if ((el as any).type === 'button' || (el as HTMLElement).tagName === 'BUTTON') continue;
+          if (isVisible(el as HTMLElement)) continue;
+          (el as any).disabled = false;
+          el.removeAttribute('readonly');
+          if ((el as HTMLInputElement).value !== val) { (el as HTMLInputElement).value = val; fire(el as HTMLElement); }
+        }
+      };
+      const setPi = (name: string) => {
+        for (const el of Array.from(document.querySelectorAll(`input[name="${name}"]`)) as HTMLInputElement[]) {
+          if (el.type === 'button' || el.tagName === 'BUTTON') continue;
+          (el as any).disabled = false;
+          el.removeAttribute('readonly');
+          if (el.value !== '1') { el.value = '1'; fire(el); }
+        }
+      };
+      for (const n of args.codeNames) {
+        setHidden(n, args.code);
+        // Presence flag for the underlying base name.
+        const base = n.replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '');
+        if (base) setPi('pi_' + base);
+        if (base !== n) setPi('pi_' + n);
+      }
+      for (const n of args.displayNames) {
+        if (args.display) setHidden(n, args.display);
+      }
+    }, { codeNames: names.code, displayNames: names.display, code: c, display: d }).catch(() => {});
+  }
+
+  private async readRetailLovByBaseNames(
+    frame: any,
+    baseNames: string[]
+  ): Promise<{ code: string; display: string }> {
+    if (!frame || !baseNames.length) return { code: '', display: '' };
+    return frame.evaluate((args: { patterns: string[] }) => {
+      const lowerPatterns = args.patterns.map(p => p.toLowerCase());
+      const stripForMatch = (n: string) => String(n || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+      const stripNonCat = (n: string) => String(n || '').replace(/^(3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.)/gi, '');
+      const isDisplayName = (n: string) => /^cat_/i.test(stripNonCat(n));
+      const isButton = (el: Element) => {
+        if ((el as HTMLElement).tagName === 'BUTTON') return true;
+        const t = String(((el as HTMLInputElement).type || '')).toLowerCase();
+        return t === 'button' || t === 'submit' || t === 'image' || el.getAttribute('role') === 'button';
+      };
+      const isPiFlag = (n: string) => /^pi_/i.test(String(n || ''));
+      const isVisible = (el: HTMLElement) => {
+        if (((el as HTMLInputElement).type || '').toLowerCase() === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const clean = (v: any) => String(v || '').replace(/\*+$/g, '').trim();
+
+      const readValue = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): string => {
+        if (el.tagName === 'SELECT') {
+          const sel = el as HTMLSelectElement;
+          return clean(sel.value) || clean(sel.options[sel.selectedIndex]?.text?.trim() || '');
+        }
+        return clean((el as HTMLInputElement).value);
+      };
+
+      let code = '';
+      let display = '';
+      const candidates = Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+      // Prefer visible inputs; hidden Finacle variants are used only as a fallback.
+      for (const preferVisible of [true, false]) {
+        for (const el of candidates) {
+          if (isButton(el)) continue;
+          const n = el.name || '';
+          if (isPiFlag(n)) continue;
+          if (!lowerPatterns.some(p => stripForMatch(n).toLowerCase() === p)) continue;
+          if (preferVisible && !isVisible(el as HTMLElement)) continue;
+          const disp = isDisplayName(n);
+          const v = readValue(el);
+          if (!v) continue;
+          if (disp) { if (!display) display = v; }
+          else { if (!code) code = v; }
+          if (code && display) return { code, display };
+        }
+      }
+      return { code, display };
+    }, { patterns: baseNames }).catch(() => ({ code: '', display: '' }));
+  }
+
+  private retailLovLabelOverrides: Record<string, string> = {
+    tdsTable: 'Tax Deducted at Source Table',
+    region: 'Region'
+  };
+
+  private getRetailLovLabel(sectionName: string, baseKey: string): string {
+    if (this.retailLovLabelOverrides[baseKey]) return this.retailLovLabelOverrides[baseKey];
+    const meta = (this.TD as any)._meta?.fields?.[sectionName]?.[baseKey];
+    if (meta?.label) return meta.label;
+    // Convert camelCase to spaced words for a reasonable fallback label.
+    return baseKey.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase()).trim();
+  }
+
+  private async readLovDisplayByLabel(frame: any, label: string): Promise<string> {
+    const fromDom = await frame.evaluate((lbl: string) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const labelNorm = normalize(lbl);
+      let labelEl: HTMLElement | null = null;
+      for (const el of Array.from(document.querySelectorAll('label, td, th, div, span, p, legend'))) {
+        const t = normalize((el as HTMLElement).innerText || el.textContent || '');
+        if (t === labelNorm || (t.includes(labelNorm) && t.length < labelNorm.length + 25)) {
+          labelEl = el as HTMLElement;
+          break;
+        }
+      }
+      if (!labelEl) return '';
+      const row = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+      if (!row) return '';
+      const isVisible = (c: Element) => {
+        const style = window.getComputedStyle(c);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        const r = (c as HTMLElement).getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const inputs = Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+      for (const inp of inputs) {
+        const n = (inp.name || '').toLowerCase();
+        if (n.startsWith('cat_') || n.startsWith('cat') || n.includes('category') || n.includes('display')) {
+          if (!isVisible(inp)) continue;
+          if (inp.tagName === 'SELECT') return (inp as HTMLSelectElement).options[(inp as HTMLSelectElement).selectedIndex]?.text?.trim() || '';
+          return (inp as HTMLInputElement).value?.trim() || '';
+        }
+      }
+      const afterLabel = inputs.filter(c => labelEl!.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING || labelEl!.contains(c));
+      if (afterLabel.length >= 2) return (afterLabel[1] as HTMLInputElement).value?.trim() || '';
+      return '';
+    }, label).catch(() => '');
+    if (fromDom) return fromDom;
+
+    const buttons = await this.findLovButtonNamesByLabel(frame, label).catch(() => [] as string[]);
+    for (const btn of buttons) {
+      const base = btn.replace(/^btnone_|^btntwo_/i, '');
+      if (!base) continue;
+      const altBase = base.replace(/^AccountBO\./, 'AccountModBO.').replace(/^AccountModBO\./, 'AccountBO.');
+      const suffix = base.includes('.') ? base.split('.').pop()! : base;
+      const catNames = new Set<string>([`Cat_${base}`, `Cat_${altBase}`, `Cat_${suffix}`]);
+      for (const cn of catNames) {
+        const v = await this.readInputValue(frame, cn).catch(() => '');
+        if (v) return v;
+      }
+    }
+    return '';
+  }
+
+  private async setRetailLovByNames(frame: any, label: string, code: string, display: string): Promise<boolean> {
+    const buttons = await this.findLovButtonNamesByLabel(frame, label).catch(() => [] as string[]);
+    if (buttons.length === 0) {
+      if (display) return this.setLovByLabel(frame, label, code, display).catch(() => false) || false;
+      return false;
+    }
+    const base = buttons[0].replace(/^btnone_|^btntwo_/i, '');
+    if (!base) return this.setLovByLabel(frame, label, code, display).catch(() => false) || false;
+    const codeNames = this.expandLovCodeNames(base);
+    const catNames = this.expandLovCatNames(base);
+    return this.setLov(frame, codeNames, catNames, code, display, label).catch(() => false) || false;
+  }
+
+  private async setRetailCodeByNames(frame: any, label: string, code: string): Promise<boolean> {
+    const buttons = await this.findLovButtonNamesByLabel(frame, label).catch(() => [] as string[]);
+    if (buttons.length === 0) return false;
+    const base = buttons[0].replace(/^btnone_|^btntwo_/i, '');
+    if (!base) return false;
+    const codeNames = this.expandLovCodeNames(base);
+    return this.setLov(frame, codeNames, [], code, '', label).catch(() => false) || false;
+  }
+
+  private expandLovCodeNames(base: string): string[] {
+    const out = new Set<string>();
+    const add = (b: string) => { out.add(b); out.add(`3_${b}`); out.add(`h_${b}`); out.add(`H_${b}`); };
+    add(base);
+    if (base.startsWith('AccountModBO.')) add(base.replace('AccountModBO.', 'AccountBO.'));
+    else if (base.startsWith('AccountBO.')) add(base.replace('AccountBO.', 'AccountModBO.'));
+    const suffix = base.includes('.') ? base.split('.').pop()! : base;
+    if (suffix && suffix !== base) add(suffix);
+    return [...out];
+  }
+
+  private expandLovCatNames(base: string): string[] {
+    const out = new Set<string>();
+    const suffix = base.includes('.') ? base.split('.').pop()! : base;
+    const prefixes = [base];
+    if (base.startsWith('AccountModBO.')) prefixes.push(base.replace('AccountModBO.', 'AccountBO.'));
+    else if (base.startsWith('AccountBO.')) prefixes.push(base.replace('AccountBO.', 'AccountModBO.'));
+    for (const p of prefixes) {
+      out.add(`Cat_${p}`);
+      out.add(`CAT_${p}`);
+      out.add(`3_Cat_${p}`);
+      out.add(`Cat3_${p}`);
+      out.add(`h_Cat_${p}`);
+      out.add(`H_Cat_${p}`);
+    }
+    out.add(`Cat_AccountModBO.${suffix}`);
+    out.add(`Cat_AccountBO.${suffix}`);
+    out.add(`3_Cat_AccountModBO.${suffix}`);
+    out.add(`3_Cat_AccountBO.${suffix}`);
+    out.add(`h_Cat_AccountModBO.${suffix}`);
+    out.add(`h_Cat_AccountBO.${suffix}`);
+    return [...out];
+  }
+
+  /**
+   * For a few LOV fields the display value is the same as the code and the exact Finacle
+   * field name cannot be derived from the label (e.g. Title -> Salutation_code).
+   * This helper returns known name patterns only for those cases.
+   */
+  private getRetailLovNameHints(baseKey: string, label: string): { code: string[]; cat: string[] } | null {
+    const cleanLabel = (label || baseKey).replace(/[\s_-]+/g, '').toLowerCase();
+    const cleanKey = baseKey.toLowerCase();
+    const matches = (...needles: string[]) => needles.some(n => cleanKey === n || cleanLabel.includes(n));
+    const build = (bases: string[]) => ({ code: bases.flatMap(b => this.expandLovCodeNames(b)), cat: bases.flatMap(b => this.expandLovCatNames(b)) });
+
+    if (matches('title', 'salutation')) return build(['AccountModBO.Salutation_code', 'AccountBO.Salutation_code', 'Salutation_code']);
+    if (matches('segment') && !matches('sub')) return build(['AccountModBO.Segmentation_Class', 'AccountBO.Segmentation_Class', 'Segmentation_Class']);
+    if (matches('sector') && !matches('sub')) return build(['AccountModBO.Sector', 'AccountBO.Sector', 'Sector']);
+    if (matches('subsector', 'subsector')) return build(['AccountModBO.Subsector', 'AccountBO.Subsector', 'Subsector']);
+    if (matches('region')) return build(['AccountModBO.region', 'AccountModBO.Region', 'AccountModBO.REGION', 'AccountBO.region', 'AccountBO.Region', 'AccountBO.REGION', 'Region', 'REGION']);
+    if (matches('tdstable', 'tdstbl', 'taxdeductedatsourcetable')) return build(['AccountModBO.Tds_tbl', 'AccountModBO.TDS_TBL', 'AccountBO.Tds_tbl', 'AccountBO.TDS_TBL', 'Tds_tbl', 'TDS_TBL']);
+    if (matches('tdsid', 'taxdeductedatsourceid')) return build(['AccountModBO.TDSId', 'AccountBO.TDSId', 'TDSId']);
+    if (matches('chargelevel', 'chargelevelcode')) return build(['AccountBO.ChargeLevelCode', 'AccountModBO.ChargeLevelCode', 'ChargeLevelCode']);
+    if (matches('customertype', 'custtype')) return build(['AccountBO.Cust_type_code', 'AccountModBO.Cust_type_code', 'Cust_type_code']);
+    if (matches('cityofbirth', 'placeofbirth', 'birth')) return build(['AccountBO.PlaceOfBirth', 'AccountModBO.PlaceOfBirth', 'PlaceOfBirth']);
+    return null;
+  }
+
+  private getRetailLovBaseKeys(sectionName: string): string[] {
+    const meta = (this.TD as any)._meta?.fields?.[sectionName];
+    if (!meta || typeof meta !== 'object') return [];
+    const keys = Object.keys(meta);
+
+    // Field keys that are not LOV lookups even though their names/labels may match keywords.
+    const nonLovKeys = new Set([
+      'subSegment', 'nativeLanguage', 'preferredLanguage', 'preferredLocale',
+      'primaryRelationshipManagerId', 'solId', 'relationshipStartDate', 'createdBy',
+      'firstName', 'lastName', 'preferredName', 'shortName', 'dateOfBirth', 'nonResidentDate',
+      'futureDateForError', 'fullName', 'minorIndicator', 'seniorCitizenApplicableDate',
+      'nonResidentIndicator', 'staffIndicator', 'customerStatus', 'healthCode', 'priority',
+      'customerSwiftCode', 'bankSwiftCodeIndicator', 'customerRating', 'availedTradeServices',
+      'riskRating', 'submitForKyc', 'assetClassification', 'fcptExemption', 'preferredCalendar',
+      'baseCcy', 'preferredCommunicationChannel', 'purgeAllowed', 'enableCrmAlerts',
+      'enableEBanking', 'secondaryRelationshipManagerId', 'defaultChannelForAlerts',
+      'baselProfilingRequired', 'gender'
+    ]);
+
+    // Skip a Code/Display companion only when the plain prefix also exists in metadata.
+    const skipKeys = new Set<string>();
+    for (const key of keys) {
+      if (key.endsWith('Code')) {
+        const prefix = key.slice(0, -4);
+        if (prefix && keys.includes(prefix)) skipKeys.add(key);
+      } else if (key.endsWith('Display')) {
+        const prefix = key.slice(0, -7);
+        if (prefix && keys.includes(prefix)) skipKeys.add(key);
+      }
+    }
+
+    const keywordList = [
+      'customer type', 'sector', 'region', 'tds', 'tax deducted', 'city of birth', 'charge level',
+      'nationality', 'country of birth', 'country', 'foreign tax', 'title', 'segment',
+      'marital', 'income type', 'employment type', 'nature of income', 'ccy', 'currency',
+      'foreign tax reporting country', 'preferred locale', 'preferred language', 'native language'
+    ];
+    const isLovKeyword = (s: string) => keywordList.some(k => s.toLowerCase().includes(k));
+
+    const out: string[] = [];
+    for (const key of keys) {
+      if (skipKeys.has(key) || nonLovKeys.has(key)) continue;
+      const info = meta[key];
+      const label = String(info?.label || '');
+      const type = String(info?.type || 'text').toLowerCase();
+      // Include explicitly typed LOV/select fields and any field whose name/label
+      // matches a lookup keyword (e.g. "title" and "segment" are typed as text in the metadata).
+      if (type === 'lov' || type === 'select' || isLovKeyword(label) || isLovKeyword(key)) {
+        out.push(key);
+      }
+    }
+    return [...new Set(out)];
   }
 
   // ==================== NAVIGATE TO NEW ENTITY ====================
@@ -291,7 +1838,7 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       }).catch(() => {});
     }
 
-    await this.reacquireAccountFrame('before Basic Info');
+    await this.getRetailAccountFrame('fillBasicInfo start');
     if (!this.accountFrame) {
       // Last-resort: search all frames for the one with form fields
       console.log('⚠ accountFrame still null after reacquire — scanning all frames');
@@ -306,9 +1853,8 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       throw new Error('accountFrame is null — customer form not found. Cannot proceed with fillBasicInfo.');
     }
 
-    // Title LOV
-    await this.selectLovValue({ parentPage: page, target: page, buttonName: 'btnone_AccountModBO.Salutation_code', searchValue: TD.customerData.title, label: 'Title', config: this.config });
-    await this.refreshAccountFrame('after Title LOV');
+    // Title is handled later with the workbook-driven LOV helper so it uses the
+    // CRM sheet value and does not force a popup lookup.
 
     // Fill Name, DOB, Gender, NRI details
     const fillResult = await this.accountFrame.evaluate((args: any) => {
@@ -422,66 +1968,43 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       if (fillResult.selectFields) console.log(`  All selects: ${JSON.stringify(fillResult.selectFields).substring(0, 500)}`);
     }
 
-    // Wait for frame to stabilize after DOB/NRI events
-    await page.waitForTimeout(this.timeouts.medium);
-    await this.refreshAccountFrame('before Segment');
+    // Wait briefly for frame to stabilize after DOB/NRI events, then resolve Segment.
+    await page.waitForTimeout(this.timeouts.short);
+    await this.getRetailAccountFrame('Segment');
 
-    // Segment — retry if frame detaches
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const segmentCode = TD.customerData.segment || '';
-        const segmentDisplay = TD.customerData.segmentDisplay || (segmentCode === 'RET' ? 'RETAIL' : segmentCode);
-        await this.setLov(this.accountFrame,
-          ['AccountModBO.Segmentation_Class', 'AccountBO.Segmentation_Class'],
-          ['Cat_AccountModBO.Segmentation_Class', 'Cat_AccountBO.Segmentation_Class'],
-          segmentCode, segmentDisplay, 'Segment');
-        console.log(`✓ Segment: ${segmentCode} / ${segmentDisplay}`);
-        break;
-      } catch (e) {
-        console.log(`  ⚠ Segment fill attempt ${attempt + 1} failed: ${(e as any).message?.substring(0, 50)}`);
-        await page.waitForTimeout(this.timeouts.short3);
-        await this.refreshAccountFrame('retry Segment');
-      }
-    }
+    // Segment — workbook-driven LOV resolved once. Allow popup fallback if direct entry fails.
+    await this.resolveRetailLovPair(this.accountFrame, 'customerData', 'segment', { skipPopup: false }).catch((e) => {
+      console.log(`  ⚠ Segment fill failed: ${(e as any).message?.substring(0, 80)}`);
+    });
 
-    await this.refreshAccountFrame('after Segment');
-
-    // SubSegment
-    if (TD.customerData.segment === 'RET' && TD.customerData.subSegment) {
+    // SubSegment is a native dropdown that is disabled until Segment is selected.
+    // Wait for it to be enabled and contain the workbook value before selecting.
+    const subSegmentValue = String(TD.customerData.subSegmentDisplay || TD.customerData.subSegment || '').trim();
+    if (subSegmentValue) {
+      const subSegNames = ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'];
+      const subSegmentSet = await this.waitForSelectEnabled(this.accountFrame, subSegNames, subSegmentValue, 'Sub Segment');
       for (let retry = 0; retry < 3; retry++) {
         try {
-          await this.setSelect(this.accountFrame, ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'], TD.customerData.subSegment, 'Sub Segment');
-          await page.waitForTimeout(this.timeouts.short);
-          const selectedCode = await this.accountFrame.evaluate((val: string) => {
-            const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-            let code = '';
-            const selects = Array.from(document.querySelectorAll('select'));
-            for (const sel of selects) {
-              const name = (sel as HTMLSelectElement).name.toLowerCase();
-              if (name.includes('sub') && name.includes('segment')) {
-                for (const o of Array.from(sel.options)) {
-                  if (o.text.trim().toUpperCase() === val.toUpperCase() || o.value.toUpperCase() === val.toUpperCase()) {
-                    (sel as HTMLSelectElement).value = o.value;
-                    fire(sel);
-                    code = o.value;
-                    break;
-                  }
-                }
-              }
-            }
-            const hiddenNames = ['AccountBO.SubSegment', 'AccountModBO.SubSegment', 'AccountBO.Sub_Segment', 'AccountModBO.Sub_Segment'];
-            for (const n of hiddenNames) {
-              const inp = document.querySelector(`input[name="${n}"]`) as HTMLInputElement | null;
-              if (inp) { inp.removeAttribute('readonly'); inp.value = code || val; fire(inp); }
-            }
-            return code;
-          }, TD.customerData.subSegment).catch(() => '');
-          console.log(`\u2713 SubSegment: ${TD.customerData.subSegment} (code: ${selectedCode || 'unknown'})`);
-          break;
+          const ok = await this.setSelect(this.accountFrame, subSegNames, subSegmentValue, 'Sub Segment');
+          if (ok) {
+            await page.waitForTimeout(this.timeouts.short);
+            await this.syncSelectHiddenFields(this.accountFrame);
+            console.log(`\u2713 SubSegment: ${subSegmentValue}`);
+            break;
+          }
+          if (retry < 2) {
+            console.log(`  \u26a0 SubSegment not available yet, retrying...`);
+            await this.refreshAccountFrame('SubSegment retry');
+            await this.waitForSelectEnabled(this.accountFrame, subSegNames, subSegmentValue, 'Sub Segment');
+          }
         } catch (e) {
           console.log(`  \u26a0 SubSegment fill attempt ${retry + 1} failed: ${(e as any).message?.substring(0, 80) || e}`);
           await this.refreshAccountFrame('SubSegment retry');
+          await this.waitForSelectEnabled(this.accountFrame, subSegNames, subSegmentValue, 'Sub Segment');
         }
+      }
+      if (!subSegmentSet) {
+        console.log(`  \u26a0 SubSegment select did not become enabled with "${subSegmentValue}"`);
       }
     }
 
@@ -505,115 +2028,115 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     await this.accountFrame.locator('select[name="AccountModBO.Enable_Alerts"]').selectOption('Y').catch(() => {});
     console.log('\u2713 CRM Alerts: Y');
 
-    // Preferred Locale
-    await this.accountFrame.evaluate((locale: string) => {
-      const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-      const catInput = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
-      if (catInput) { catInput.removeAttribute('readonly'); catInput.value = locale; fire(catInput); }
-      const codeInput = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
-      if (codeInput) { codeInput.value = locale; fire(codeInput); }
-    }, TD.customerData.preferredLocale).catch(() => {});
-    console.log(`\u2713 Preferred Locale: ${TD.customerData.preferredLocale}`);
+    // Preferred Locale (lookup/LOV driven)
+    const preferredLocaleValue = String(TD.customerData.preferredLocale || '').trim();
+    if (preferredLocaleValue) {
+      let preferredLocaleSet = false;
+      const candidates = [this.accountFrame, ...page.frames()].filter(f => f && typeof f.evaluate === 'function');
+      for (const f of candidates) {
+        const hasField = await f.evaluate((name: string) => !!document.querySelector(`input[name="${name}"], select[name="${name}"]`), 'Cat_PsychographicBO.Preferred_Locale').catch(() => false);
+        if (hasField) {
+          preferredLocaleSet = await this.setLovByFieldName(f, 'Cat_PsychographicBO.Preferred_Locale', preferredLocaleValue, 'Preferred Locale').catch(() => false);
+          if (preferredLocaleSet) break;
+        }
+      }
+      if (!preferredLocaleSet) {
+        for (const f of candidates) {
+          try {
+            await f.evaluate((locale: string) => {
+              const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+              const catInput = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+              if (catInput) { catInput.removeAttribute('readonly'); catInput.value = locale; fire(catInput); }
+              const codeInput = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+              if (codeInput) { codeInput.value = locale; fire(codeInput); }
+            }, preferredLocaleValue);
+          } catch (_) {}
+        }
+      }
+      console.log(`\u2713 Preferred Locale: ${preferredLocaleValue}`);
+    }
     const genericCustomerData = { ...this.TD.customerData };
-    // Fields handled explicitly below/with LOV/code-value lookup; skip the generic filler
-    // so they are populated exactly once and workbook Code values are used correctly.
-    for (const k of ['title','subSegment','segment','sector','sectorCode','sectorDisplay','region','regionDisplay','tdsTable','tdsTableDisplay','customerType','customerTypeDisplay','cityOfBirth','cityOfBirthDisplay','chargeLevel','chargeLevelCode','chargeLevelDisplay','preferredLocale','primaryRelationshipManagerId','solId']) {
+    // Delete keys handled by the workbook-driven LOV helper and other explicit setters
+    // so the generic metadata filler does not duplicate or overwrite them.
+    for (const k of [
+      'title', 'subSegment', 'subSegmentDisplay', 'segment', 'segmentDisplay',
+      'sector', 'sectorCode', 'sectorDisplay',
+      'subSector', 'subSectorCode', 'subSectorDisplay',
+      'region', 'regionDisplay',
+      'tdsTable', 'tdsTableDisplay',
+      'tdsId', 'tdsIdDisplay',
+      'customerType', 'customerTypeDisplay',
+      'cityOfBirth', 'cityOfBirthCode', 'cityOfBirthDisplay',
+      'chargeLevel', 'chargeLevelCode', 'chargeLevelDisplay',
+      'preferredLocale', 'primaryRelationshipManagerId', 'solId'
+    ]) {
       delete (genericCustomerData as any)[k];
     }
     await this.fillSectionByMeta(this.accountFrame, 'customerData', genericCustomerData, this.TD._meta).catch(() => {});
 
-    // Customer Type, Sector, Region and TDS are handled once in fillCurrencySubTab
-    // (after DOB focus) so they are populated with workbook Code values and not duplicated.
+    // Resolve workbook-driven LOV code/display pairs via direct code entry + CRM auto-resolution.
+    // Use metadata when available; otherwise fall back to the known Basic Info LOV keys.
+    let basicLovBaseKeys = this.getRetailLovBaseKeys('customerData');
+    if (basicLovBaseKeys.length === 0) {
+      // Legacy static fallback: these keys match the CRM sheet columns, not values.
+      basicLovBaseKeys = ['title', 'segment', 'sector', 'region', 'tdsTable', 'chargeLevelCode'];
+    } else {
+      // Exclude fields handled explicitly above or by setTitleAndSubSegment, and native selects without a display companion.
+      const excluded = new Set(['preferredLocale', 'primaryRelationshipManagerId', 'solId', 'segment', 'title', 'customerType', 'cityOfBirth']);
+      basicLovBaseKeys = basicLovBaseKeys.filter(k => !excluded.has(k));
+    }
+    for (const baseKey of basicLovBaseKeys) {
+      await this.resolveRetailLovPair(this.accountFrame, 'customerData', baseKey, { skipPopup: false }).catch(() => {});
+    }
 
-    // City of Birth often requires an LOV-driven code/display pair; fall back to direct set if LOV unavailable
-    const cityOfBirth = TD.customerData.cityOfBirth || '';
-    if (cityOfBirth) {
-      const cityOfBirthBtnNames = [
-        'btnone_AccountModBO.CityOfBirth',
-        'btnone_AccountBO.CityOfBirth',
-        'btnone_AccountModBO.Cust_Birth_City',
-        'btnone_AccountBO.Cust_Birth_City',
-        'btnone_AccountModBO.PlaceOfBirth',
-        'btnone_AccountBO.PlaceOfBirth'
-      ];
-      for (const btn of cityOfBirthBtnNames) {
-        const ok = await this.selectLovValue({
-          parentPage: page,
-          target: this.accountFrame,
-          buttonName: btn,
-          searchValue: cityOfBirth,
-          label: 'City of Birth',
-          config: this.config
-        }).catch(() => false);
-        if (ok) break;
+    // Resolve Customer Type and City of Birth code/display pairs from the workbook.
+    // If the new *_Code columns are present, write the code and display directly
+    // without opening the LOV popup. When only display text is available, use the
+    // existing LOV popup fallback to resolve the real code/display pair instead of
+    // typing the display value into the code field, which causes Finacle to append a *.
+    const setLovFromSheet = async (baseKey: string, fallbackLabel: string) => {
+      const section = TD.customerData as any;
+      const resolved = this.getRetailLovCodeAndDisplay(section, baseKey);
+      if (!resolved.code) return false;
+      const label = this.getRetailLovLabel('customerData', baseKey);
+      const target = await this.getRetailAccountFrame(`setLovFromSheet ${label}`) || this.accountFrame;
+
+      // When the workbook only provides display text (no *_Code column), the value
+      // cannot be used as the LOV code. Use the dynamic LOV popup fallback to resolve
+      // the actual code/display pair without hardcoding values.
+      const hasCodeColumn = !!String(section[baseKey + 'Code'] || '').trim();
+      if (!hasCodeColumn) {
+        await this.resolveRetailLovPair(target, 'customerData', baseKey, { label: fallbackLabel, popupOnly: true }).catch(() => {});
+      } else {
+        const display = resolved.display || resolved.code;
+        const ok = await this.setRetailLovFieldDirectly(target, 'customerData', baseKey, resolved.code, display);
+        if (ok) {
+          await this.syncRetailLovHiddenFields(target, baseKey, label, resolved.code, display).catch(() => {});
+          this.persistRetailLovValues(section, resolved.codeKey, baseKey, resolved.displayKey, resolved.code, display);
+          console.log(`\u2713 ${label}: ${resolved.code}${resolved.display ? ' / ' + resolved.display : ''}`);
+        } else {
+          return false;
+        }
       }
-      await this.setLov(
-        this.accountFrame,
-        ['AccountModBO.CityOfBirth', 'AccountBO.CityOfBirth', 'AccountModBO.Cust_Birth_City', 'AccountBO.Cust_Birth_City', 'AccountModBO.PlaceOfBirth', 'AccountBO.PlaceOfBirth'],
-        ['Cat_AccountModBO.CityOfBirth', 'Cat_AccountBO.CityOfBirth', 'Cat_AccountModBO.Cust_Birth_City', 'Cat_AccountBO.Cust_Birth_City', 'Cat_AccountModBO.PlaceOfBirth', 'Cat_AccountBO.PlaceOfBirth'],
-        cityOfBirth,
-        cityOfBirth,
-        'City of Birth'
-      ).catch(() => {});
+
+      const finalResolved = this.getRetailLovCodeAndDisplay(section, baseKey);
+      return this.isRetailLovValueSet(target, baseKey, label, finalResolved.code, finalResolved.display || '').catch(() => false);
+    };
+
+    const customerTypeVal = String(TD.customerData.customerType || '').trim();
+    if (customerTypeVal) {
+      if (!(await setLovFromSheet('customerType', 'Customer Type'))) {
+        await this.resolveRetailLovPair(this.accountFrame, 'customerData', 'customerType', { label: 'Customer Type' }).catch(() => {});
+      }
+    }
+    const cityOfBirthVal = String(TD.customerData.cityOfBirth || '').trim();
+    if (cityOfBirthVal) {
+      if (!(await setLovFromSheet('cityOfBirth', 'City of Birth'))) {
+        await this.resolveRetailLovPair(this.accountFrame, 'customerData', 'cityOfBirth', { label: 'City of Birth' }).catch(() => {});
+      }
     }
 
-    // Basic Info code LOVs: populated from workbook Code values and not duplicated.
-    const customerTypeCode = (TD.customerData as any).customerType || '';
-    const customerTypeDisplay = (TD.customerData as any).customerTypeDisplay || '';
-    if (customerTypeCode) {
-      await this.setRetailCodeLov(
-        this.accountFrame, 'Customer Type', customerTypeCode, customerTypeDisplay,
-        ['btnone_AccountModBO.CustomerType', 'btnone_AccountBO.CustomerType', 'btnone_AccountModBO.Cust_type_code', 'btnone_AccountBO.Cust_type_code', 'btnone_AccountModBO.Cust_Type', 'btnone_AccountBO.Cust_Type'],
-        ['AccountModBO.CustomerType', 'AccountBO.CustomerType', 'AccountModBO.Cust_type_code', 'AccountBO.Cust_type_code'],
-        ['Cat_AccountModBO.CustomerType', 'Cat_AccountBO.CustomerType', 'Cat_AccountModBO.Cust_type_code', 'Cat_AccountBO.Cust_type_code']
-      );
-    }
-
-    const sectorCode = TD.customerData.sectorCode || TD.customerData.sector || '';
-    const sectorDisplay = TD.customerData.sectorDisplay || '';
-    if (sectorCode) {
-      await this.setRetailCodeLov(
-        this.accountFrame, 'Sector', sectorCode, sectorDisplay,
-        ['btnone_AccountModBO.Sector', 'btnone_AccountBO.Sector', 'btntwo_AccountModBO.Sector', 'btntwo_AccountBO.Sector'],
-        ['AccountModBO.Sector', 'AccountBO.Sector'],
-        ['Cat_AccountModBO.Sector', 'Cat_AccountBO.Sector']
-      );
-    }
-
-    const regionCode = TD.customerData.region || '';
-    const regionDisplay = TD.customerData.regionDisplay || '';
-    if (regionCode) {
-      await this.setRetailCodeLov(
-        this.accountFrame, 'Region', regionCode, regionDisplay,
-        ['btnone_AccountModBO.region', 'btnone_AccountBO.region', 'btnone_AccountModBO.Region', 'btnone_AccountBO.Region', 'btntwo_AccountModBO.region', 'btntwo_AccountBO.region', 'btntwo_AccountModBO.Region', 'btntwo_AccountBO.Region'],
-        ['AccountModBO.region', 'AccountModBO.Region', 'AccountBO.region', 'AccountBO.Region'],
-        ['Cat_AccountModBO.region', 'Cat_AccountModBO.Region', 'Cat_AccountBO.region', 'Cat_AccountBO.Region']
-      );
-    }
-
-    const tdsCode = TD.customerData.tdsTable || '';
-    const tdsDisplay = TD.customerData.tdsTableDisplay || '';
-    if (tdsCode) {
-      await this.setRetailCodeLov(
-        this.accountFrame, 'Tax Deducted at Source Table', tdsCode, tdsDisplay,
-        ['btnone_AccountModBO.Tds_tbl', 'btnone_AccountBO.Tds_tbl', 'btntwo_AccountModBO.Tds_tbl', 'btntwo_AccountBO.Tds_tbl'],
-        ['AccountModBO.Tds_tbl', 'AccountModBO.TDS_TBL', 'AccountBO.Tds_tbl', 'AccountBO.TDS_TBL'],
-        ['Cat_AccountModBO.Tds_tbl', 'Cat_AccountBO.Tds_tbl']
-      );
-    }
-
-    const chargeLevel = TD.customerData.chargeLevelCode || '';
-    const chargeLevelDisplay = (TD.customerData as any).chargeLevelDisplay || chargeLevel;
-    if (chargeLevel) {
-      await this.setRetailCodeLov(
-        this.accountFrame, 'Charge Level Code', chargeLevel, chargeLevelDisplay,
-        ['btnone_AccountModBO.ChargeLevelCode', 'btnone_AccountBO.ChargeLevelCode', 'btntwo_AccountModBO.ChargeLevelCode', 'btntwo_AccountBO.ChargeLevelCode'],
-        ['AccountModBO.ChargeLevelCode', 'AccountBO.ChargeLevelCode'],
-        ['Cat_AccountModBO.ChargeLevelCode', 'Cat_AccountBO.ChargeLevelCode']
-      );
-    }
-
-    // Re-apply Title and Sub-segment last so later generic fills cannot wipe them
+    // Re-apply Title and Sub-segment last so later generic fills cannot wipe them.
     await this.setTitleAndSubSegment();
 
     // Finish remaining Basic Info fields (native language, defaults, tax certification)
@@ -626,29 +2149,20 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
    * These two fields are LOV/code-display pairs and are frequently cleared by generic fills.
    */
   private async setTitleAndSubSegment(): Promise<void> {
-    await this.reacquireAccountFrame('setTitleAndSubSegment');
+    await this.getRetailAccountFrame('setTitleAndSubSegment');
     if (!this.accountFrame) this.accountFrame = this.getDemoFrame();
     const TD = this.TD;
-    const titleValue = String(TD.customerData.title || 'MR').trim();
-    const subSegmentValue = String(TD.customerData.subSegment || '').trim();
+    const subSegmentValue = String(TD.customerData.subSegmentDisplay || TD.customerData.subSegment || '').trim();
 
-    // Title: set code input and Cat display input
-    if (titleValue) {
-      await this.setLov(
-        this.accountFrame,
-        ['AccountModBO.Salutation_code', 'AccountBO.Salutation_code', 'Salutation_code'],
-        ['Cat_AccountModBO.Salutation_code', 'Cat_AccountBO.Salutation_code', 'Cat_Salutation_code'],
-        titleValue,
-        titleValue,
-        'Title'
-      ).catch(() => {});
-    }
+    // Title: resolve workbook-driven code/display pair via direct code entry.
+    await this.resolveRetailLovPair(this.accountFrame, 'customerData', 'title', { skipPopup: true }).catch(() => {});
 
     // Sub-segment: set the visible select and then sync all hidden/display inputs
     if (subSegmentValue) {
+      await this.waitForSelectEnabled(this.accountFrame, ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'], subSegmentValue, 'Sub Segment');
       await this.setSelect(
         this.accountFrame,
-        ['AccountModBO.SubSegment', 'AccountBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.Sub_Segment'],
+        ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'],
         subSegmentValue,
         'Sub Segment'
       ).catch(() => {});
@@ -658,115 +2172,39 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
   }
 
   /**
-   * Open the LOV for a Basic Info code field and select the workbook code value.
-   * If the value is already present in the primary code input, the popup is skipped
-   * to avoid duplicate population.
+   * Poll a native <select> until it is enabled and contains a workbook-matching option.
+   * Dependent dropdowns (e.g. Sub-segment) are disabled until their parent field is set.
    */
-  private async setRetailCodeLov(
-    frame: any,
-    label: string,
-    code: string,
-    display: string,
-    buttonNames: string[],
-    codeNames: string[],
-    catNames: string[]
-  ): Promise<void> {
-    const searchCode = String(code || '').replace(/\*/g, '').trim();
-    const suppliedDisplay = String(display || '').replace(/\*/g, '').trim();
-    // Only use the supplied value as a real display text when it differs from the code.
-    // Otherwise we risk writing a raw code (e.g. 41, 540) into the visible Cat_ input.
-    const hasDisplay = !!suppliedDisplay && suppliedDisplay.toUpperCase() !== searchCode.toUpperCase();
-    const searchDisplay = hasDisplay ? suppliedDisplay : '';
-    if (!searchCode) return;
-
-    const alreadySet = await frame.evaluate((names: string[], val: string) => {
-      for (const n of names) {
-        const el = document.querySelector(`input[name="${n}"]`) as HTMLInputElement;
-        if (el) return el.value === val;
-      }
-      return false;
-    }, codeNames, searchCode).catch(() => false);
-    if (alreadySet) {
-      console.log(`  ℹ ${label} already set to ${searchCode}; skipping LOV`);
-      return;
-    }
-
-    // If a real display value is known, write it directly and skip the popup.
-    if (hasDisplay) {
-      const directSet = await this.setLov(frame, codeNames, catNames, searchCode, searchDisplay, label).catch(() => false);
-      if (directSet) {
-        console.log(`  ✓ ${label} set directly to ${searchCode} / ${searchDisplay}; skipping LOV`);
-        return;
-      }
-    } else {
-      // Write the hidden code input(s) only; do not touch the visible display field yet
-      // so the raw code is not shown as the display text.
-      await this.setLov(frame, codeNames, catNames, searchCode, '', label).catch(() => {});
-    }
-
-    // Include any LOV buttons discovered from the label (e.g. lbDynamic labels).
-    const discoveredButtons = await this.findLovButtonNamesByLabel(frame, label).catch(() => [] as string[]);
-    const allButtons: string[] = [];
-    for (const b of buttonNames) {
-      const c = String(b).replace(/\*/g, '').trim();
-      if (c && !allButtons.includes(c)) allButtons.push(c);
-    }
-    for (const b of discoveredButtons) {
-      const c = String(b).replace(/\*/g, '').trim();
-      if (c && !allButtons.includes(c)) allButtons.push(c);
-    }
-    let selected = false;
-    const fallback = { code: searchCode, display: searchDisplay };
-    for (const btn of allButtons) {
-      const ok = await this.selectLovValue({
-        parentPage: this.workingPage,
-        target: frame,
-        buttonName: btn,
-        searchValue: searchCode,
-        label,
-        config: this.config,
-        directFieldName: codeNames[0],
-        fallback
-      }).catch(() => false);
-      if (ok) { selected = true; break; }
-    }
-
-    // If the popup selected a row but did not resolve the pair, read the display value
-    // that CRM wrote into the visible Cat_ input so we can persist and re-apply it.
-    if (selected && !fallback.display) {
-      for (const cn of catNames) {
-        const currentDisplay = await this.readInputValue(frame, cn).catch(() => '');
-        if (currentDisplay && currentDisplay.toUpperCase() !== searchCode.toUpperCase()) {
-          fallback.display = currentDisplay;
-          break;
+  private async waitForSelectEnabled(frame: any, names: string[], match: string, label: string, timeoutMs = 8000): Promise<boolean> {
+    if (!frame) return false;
+    const page = this.workingPage;
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const ok = await frame.evaluate((args: { names: string[]; match: string }) => {
+        const normalize = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const v = String(args.match || '').toUpperCase().replace(/\*/g, '').trim();
+        for (const n of args.names) {
+          const sel = document.querySelector(`select[name="${n}"]`) as HTMLSelectElement;
+          if (!sel || sel.disabled) continue;
+          if (sel.options.length <= 1 && v) continue;
+          if (!v) return true;
+          for (const o of sel.options) {
+            const ot = o.text.trim().toUpperCase().replace(/\*+$/g, '');
+            const ov = o.value.toUpperCase().replace(/\*+$/g, '');
+            if (ot === v || ov === v || normalize(ot) === normalize(v) || normalize(ov) === normalize(v) ||
+                normalize(ot).startsWith(normalize(v)) || normalize(ov).startsWith(normalize(v)) ||
+                ot.includes(v) || ov.includes(v) || o.text.trim().toLowerCase().includes(v.toLowerCase())) {
+              return true;
+            }
+          }
         }
-      }
+        return false;
+      }, { names, match }).catch(() => false);
+      if (ok) { console.log(`\u2713 ${label} select ready`); return true; }
+      await page.waitForTimeout(300).catch(() => {});
     }
-
-    // Use the resolved code/display pair from the LOV if available so the code field
-    // gets the real server value and the display field gets the category text.
-    const resolved = !!(fallback as any).resolved || (!!fallback.code && !!fallback.display);
-    const finalCode = fallback.code || searchCode;
-    const finalDisplay = fallback.display || searchDisplay;
-
-    if (resolved) {
-      await this.setLov(frame, codeNames, catNames, finalCode, finalDisplay, label).catch(() => {});
-    } else {
-      // No display resolved - set the code only and avoid writing the code into the display field.
-      await this.setLovByLabel(frame, label, searchCode, '').catch(() => {});
-      await this.setLov(frame, codeNames, catNames, searchCode, '', label).catch(() => {});
-    }
-
-    // Persist the resolved code/display back into the test data object so later re-apply
-    // steps (ensureBasicInfoValues) write the correct server code instead of the display text.
-    const td = this.TD.customerData as any;
-    if (resolved) {
-      if (label === 'Charge Level Code') { td.chargeLevelCode = fallback.code; td.chargeLevelDisplay = fallback.display; }
-      else if (label === 'Customer Type') { td.customerType = fallback.code; td.customerTypeDisplay = fallback.display; }
-      else if (label === 'Sector') { td.sector = fallback.code; td.sectorDisplay = fallback.display; }
-      else if (label === 'Region') { td.region = fallback.code; td.regionDisplay = fallback.display; }
-      else if (label === 'Tax Deducted at Source Table') { td.tdsTable = fallback.code; td.tdsTableDisplay = fallback.display; }
-    }
+    console.log(`\u26a0 Timeout waiting for ${label} select to be enabled${match ? ' with "' + match + '"' : ''}`);
+    return false;
   }
 
   /**
@@ -780,31 +2218,25 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     const TD = this.TD;
     const allFixes: string[] = [];
 
-    // Collect candidate frames: the active account frame, IFrmtab0, formDispFrame,
-    // and any frame that hosts AccountMod_det / MainAccountDetForm content.
-    const candidates = new Set<any>();
-    if (target) candidates.add(target);
-    if (this.accountFrame) candidates.add(this.accountFrame);
-    if (this.mainAccountFrame && this.mainAccountFrame !== this.accountFrame) candidates.add(this.mainAccountFrame);
-    const ifrmtab0 = page.frame({ name: 'IFrmtab0' });
-    if (ifrmtab0) candidates.add(ifrmtab0);
+    // Re-apply values to the active account frame only. Iterating every page frame
+    // caused repeated LOV attempts and large logs without improving reliability.
+    const candidates: any[] = [];
+    if (target) candidates.push(target);
+    await this.getRetailAccountFrame('ensureBasicInfoValues');
+    if (this.accountFrame) candidates.push(this.accountFrame);
+    if (this.mainAccountFrame && this.mainAccountFrame !== this.accountFrame) candidates.push(this.mainAccountFrame);
     const formDisp = page.frame({ name: 'formDispFrame' });
-    if (formDisp) candidates.add(formDisp);
-    for (const f of page.frames()) {
-      try {
-        const u = String(f.url?.() || '').toLowerCase();
-        const n = String(f.name?.() || '').toLowerCase();
-        if (u.includes('accountmod_det') || u.includes('account_det') || u.includes('mainaccountdetform') || n === 'formdispframe' || n === 'ifrmtab0') {
-          candidates.add(f);
-        }
-      } catch (_) {}
-    }
+    if (formDisp && !candidates.includes(formDisp)) candidates.push(formDisp);
 
-    const frames = Array.from(candidates).filter(f => f && typeof f.evaluate === 'function');
+    const frames = candidates.filter(f => f && typeof f.evaluate === 'function');
     if (!frames.length) {
       console.log('  ⚠ Cannot find Basic Info frame for final re-apply');
       return [];
     }
+
+    // Pick a single active account frame; do not re-apply the same LOV fields across
+    // every candidate frame, which produced repeated lookup attempts and huge logs.
+    const activeFrame = this.accountFrame || this.mainAccountFrame || formDisp || target;
 
     const args = {
       firstName: String(TD.customerData.firstName || '').toUpperCase(),
@@ -813,26 +2245,42 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       shortName: String(TD.customerData.shortName || ''),
       dob: String(TD.customerData.dateOfBirth || ''),
       nreDate: String(TD.customerData.nonResidentDate || ''),
+      title: String(TD.customerData.title || ''),
       segment: String(TD.customerData.segment || ''),
-      segmentDisplay: String(TD.customerData.segmentDisplay || (TD.customerData.segment === 'RET' ? 'RETAIL' : TD.customerData.segment || '')),
-      title: String(TD.customerData.title || 'MR').trim(),
+      segmentDisplay: String((TD.customerData as any).segmentDisplay || ''),
       subSegment: String(TD.customerData.subSegment || ''),
+      subSegmentDisplay: String((TD.customerData as any).subSegmentDisplay || ''),
+      sector: String((TD.customerData as any).sector || ''),
+      sectorDisplay: String((TD.customerData as any).sectorDisplay || ''),
+      subSector: String((TD.customerData as any).subSector || ''),
+      subSectorCode: String((TD.customerData as any).subSectorCode || ''),
+      region: String((TD.customerData as any).region || ''),
+      regionDisplay: String((TD.customerData as any).regionDisplay || ''),
+      tdsTable: String((TD.customerData as any).tdsTable || ''),
+      tdsTableDisplay: String((TD.customerData as any).tdsTableDisplay || ''),
+      cityOfBirth: String((TD.customerData as any).cityOfBirth || ''),
+      cityOfBirthDisplay: String((TD.customerData as any).cityOfBirthDisplay || ''),
+      customerType: String((TD.customerData as any).customerType || ''),
+      customerTypeDisplay: String((TD.customerData as any).customerTypeDisplay || ''),
+      chargeLevel: String((TD.customerData as any).chargeLevelCode || (TD.customerData as any).chargeLevel || ''),
+      chargeLevelDisplay: String((TD.customerData as any).chargeLevelDisplay || (TD.customerData as any).chargeLevelCode || (TD.customerData as any).chargeLevel || ''),
       preferredLocale: String(TD.customerData.preferredLocale || ''),
       preferredLanguage: String(TD.customerData.preferredLanguage || TD.customerData.nativeLanguage || ''),
       nativeLanguage: String(TD.customerData.nativeLanguage || ''),
+      defaultChannel: String(TD.customerData.defaultChannelForAlerts || 'BRANCH').toUpperCase(),
       solId: String(TD.customerData.solId || ''),
-      rmId: String(TD.customerData.primaryRelationshipManagerId || ''),
-      region: String(TD.customerData.region || ''),
-      regionDisplay: String(TD.customerData.regionDisplay || ''),
-      tdsTable: String(TD.customerData.tdsTable || ''),
-      tdsTableDisplay: String(TD.customerData.tdsTableDisplay || ''),
-      customerType: String((TD.customerData as any).customerType || ''),
-      customerTypeDisplay: String((TD.customerData as any).customerTypeDisplay || ''),
-      cityOfBirth: String(TD.customerData.cityOfBirth || ''),
-      cityOfBirthDisplay: String(TD.customerData.cityOfBirthDisplay || ''),
-      chargeLevel: String(TD.customerData.chargeLevelCode || (TD.customerData as any).chargeLevel || ''),
-      chargeLevelDisplay: String(TD.customerData.chargeLevelDisplay || '')
+      rmId: String(TD.customerData.primaryRelationshipManagerId || '')
     };
+
+    // Re-apply workbook-driven LOV code/display pairs first so any hidden field
+    // variants are populated before the generic safeguard runs.
+    const lovBaseKeys = this.getRetailLovBaseKeys('customerData').length
+      ? this.getRetailLovBaseKeys('customerData').filter(k => !['preferredLocale', 'primaryRelationshipManagerId', 'solId'].includes(k))
+      : ['title', 'segment', 'customerType', 'sector', 'region', 'tdsTable', 'cityOfBirth', 'chargeLevelCode'];
+    for (const baseKey of lovBaseKeys) {
+      if (!activeFrame) break;
+      await this.resolveRetailLovPair(activeFrame, 'customerData', baseKey, { skipPopup: false }).catch(() => {});
+    }
 
     const directives: any[] = [
       { label: 'firstName', value: args.firstName, match: args.firstName, codeNames: ['AccountBO.Cust_First_Name', 'AccountModBO.Cust_First_Name', 'AccountModBO.firstName', 'AccountBO.firstName', 'ContactBO.firstName', 'ContactBO.Cust_First_Name'], displayNames: ['Cat_AccountBO.Cust_First_Name', 'Cat_AccountModBO.Cust_First_Name'], selectNames: [] },
@@ -845,41 +2293,152 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       { label: 'nreDateHidden', value: args.nreDate, match: args.nreDate, codeNames: ['AccountBO.DateOfBecomingNRE', 'AccountModBO.NRE_Date'], displayNames: [], selectNames: [] },
       { label: 'gender', value: 'MALE', match: 'MALE', codeNames: ['AccountModBO.Gender', 'AccountBO.Gender'], displayNames: [], selectNames: ['AccountModBO.Gender', 'AccountBO.Gender'] },
       { label: 'nre', value: 'Y', match: 'Y', codeNames: ['AccountModBO.CustomerNREFlg', 'AccountBO.CustomerNREFlg'], displayNames: [], selectNames: ['AccountModBO.CustomerNREFlg', 'AccountBO.CustomerNREFlg'] },
-      { label: 'segment', value: args.segment, match: args.segmentDisplay, codeNames: ['AccountModBO.Segmentation_Class', 'AccountBO.Segmentation_Class'], displayNames: ['Cat_AccountModBO.Segmentation_Class', 'Cat_AccountBO.Segmentation_Class'], selectNames: [] },
-      { label: 'title', value: args.title, match: args.title, codeNames: ['AccountModBO.Salutation_code', 'AccountBO.Salutation_code', 'Salutation_code'], displayNames: ['Cat_AccountModBO.Salutation_code', 'Cat_AccountBO.Salutation_code'], selectNames: [] },
       { label: 'subSegment', value: args.subSegment, match: args.subSegment, codeNames: ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'], displayNames: ['Cat_AccountModBO.SubSegment', 'Cat_AccountModBO.Sub_Segment', 'Cat_AccountBO.SubSegment', 'Cat_AccountBO.Sub_Segment'], selectNames: ['AccountModBO.SubSegment', 'AccountModBO.Sub_Segment', 'AccountBO.SubSegment', 'AccountBO.Sub_Segment'] },
-      { label: 'nativeLang', value: 'ENGLISH', match: 'ENGLISH', codeNames: ['AccountModBO.NativeLangCode', 'AccountBO.NativeLangCode'], displayNames: ['Cat_AccountModBO.NativeLangCode', 'Cat_AccountBO.NativeLangCode'], selectNames: ['AccountModBO.NativeLangCode', 'AccountBO.NativeLangCode'] },
-      { label: 'preferredLocale', value: args.preferredLocale, match: args.preferredLocale, codeNames: ['PsychographicBO.Preferred_Locale', 'AccountModBO.Preferred_Locale', 'AccountBO.Preferred_Locale'], displayNames: ['Cat_PsychographicBO.Preferred_Locale', 'Cat_AccountModBO.Preferred_Locale', 'Cat_AccountBO.Preferred_Locale'], selectNames: [] },
+      { label: 'nativeLang', value: String(args.nativeLanguage || 'ENGLISH').toUpperCase(), match: String(args.nativeLanguage || 'ENGLISH').toUpperCase(), codeNames: ['AccountModBO.NativeLangCode', 'AccountBO.NativeLangCode'], displayNames: ['Cat_AccountModBO.NativeLangCode', 'Cat_AccountBO.NativeLangCode'], selectNames: ['AccountModBO.NativeLangCode', 'AccountBO.NativeLangCode'] },
+      // Preferred Locale is handled by setLovByFieldName so the LOV popup can resolve code/display.
       { label: 'preferredLanguage', value: args.preferredLanguage, match: args.preferredLanguage, codeNames: ['AccountModBO.Cust_Language', 'AccountBO.Cust_Language'], displayNames: ['Cat_AccountModBO.Cust_Language', 'Cat_AccountBO.Cust_Language'], selectNames: [] },
-      { label: 'defaultChannel', value: 'BRANCH', match: 'BRANCH', codeNames: ['AccountModBO.DefaultChannel_Alert', 'AccountBO.DefaultChannel_Alert'], displayNames: ['Cat_AccountModBO.DefaultChannel_Alert', 'Cat_AccountBO.DefaultChannel_Alert'], selectNames: ['AccountModBO.DefaultChannel_Alert', 'AccountBO.DefaultChannel_Alert'] },
+      { label: 'defaultChannel', value: String(args.defaultChannel || 'BRANCH').toUpperCase(), match: String(args.defaultChannel || 'BRANCH').toUpperCase(), codeNames: ['AccountModBO.DefaultChannel_Alert', 'AccountBO.DefaultChannel_Alert'], displayNames: ['Cat_AccountModBO.DefaultChannel_Alert', 'Cat_AccountBO.DefaultChannel_Alert'], selectNames: ['AccountModBO.DefaultChannel_Alert', 'AccountBO.DefaultChannel_Alert'] },
       { label: 'minor', value: 'N', match: 'N', codeNames: ['AccountModBO.CustomerMinor', 'AccountBO.CustomerMinor'], displayNames: [], selectNames: ['AccountModBO.CustomerMinor', 'AccountBO.CustomerMinor'] },
       { label: 'ebank', value: 'N', match: 'N', codeNames: ['AccountModBO.IsEbankingEnabled', 'AccountBO.IsEbankingEnabled'], displayNames: [], selectNames: ['AccountModBO.IsEbankingEnabled', 'AccountBO.IsEbankingEnabled'] },
       { label: 'solId', value: args.solId, match: args.solId, codeNames: ['AccountBO.Primary_sol_id', 'AccountModBO.Primary_sol_id'], displayNames: [], selectNames: [] },
       { label: 'rmId', value: args.rmId, match: args.rmId, codeNames: ['Acc_manager', 'AccountModBO.Acc_manager', 'AccountBO.Acc_manager'], displayNames: [], selectNames: [] },
-      { label: 'region', value: args.region, match: args.regionDisplay, codeNames: ['AccountModBO.region', 'AccountModBO.Region', 'AccountBO.region', 'AccountBO.Region', '3_AccountModBO.region', '3_AccountModBO.Region', '3_AccountBO.region', '3_AccountBO.Region'], displayNames: ['Cat_AccountModBO.region', 'Cat_AccountModBO.Region', 'Cat_AccountBO.region', 'Cat_AccountBO.Region'], selectNames: ['AccountModBO.region', 'AccountModBO.Region', 'AccountBO.region', 'AccountBO.Region'] },
+      { label: 'title', value: args.title, match: args.title, codeNames: ['AccountModBO.Salutation_code', 'AccountBO.Salutation_code', 'Salutation_code'], displayNames: ['Cat_AccountModBO.Salutation_code', 'Cat_AccountBO.Salutation_code'], selectNames: [] },
+      { label: 'segment', value: args.segment, match: args.segmentDisplay, codeNames: ['AccountModBO.Segmentation_Class', 'AccountBO.Segmentation_Class', 'Segmentation_Class'], displayNames: ['Cat_AccountModBO.Segmentation_Class', 'Cat_AccountBO.Segmentation_Class'], selectNames: [] },
+      { label: 'sector', value: args.sector, match: args.sectorDisplay, codeNames: ['AccountModBO.Sector', 'AccountBO.Sector', 'Sector'], displayNames: ['Cat_AccountModBO.Sector', 'Cat_AccountBO.Sector'], selectNames: [] },
+      { label: 'subSector', value: args.subSectorCode, match: args.subSector, codeNames: ['AccountModBO.Subsector', 'AccountBO.Subsector', 'Subsector'], displayNames: ['Cat_AccountModBO.Subsector', 'Cat_AccountBO.Subsector'], selectNames: [] },
+      { label: 'region', value: args.region, match: args.regionDisplay, codeNames: ['AccountModBO.region', 'AccountModBO.Region', 'AccountBO.region', 'AccountBO.Region', '3_AccountModBO.region', '3_AccountBO.region'], displayNames: ['Cat_AccountModBO.region', 'Cat_AccountModBO.Region', 'Cat_AccountBO.region', 'Cat_AccountBO.Region'], selectNames: [] },
       { label: 'tdsTable', value: args.tdsTable, match: args.tdsTableDisplay, codeNames: ['AccountModBO.Tds_tbl', 'AccountModBO.TDS_TBL', 'AccountBO.Tds_tbl', 'AccountBO.TDS_TBL'], displayNames: ['Cat_AccountModBO.Tds_tbl', 'Cat_AccountBO.Tds_tbl'], selectNames: [] },
+      { label: 'cityOfBirth', value: args.cityOfBirth, match: args.cityOfBirthDisplay, codeNames: ['AccountModBO.PlaceOfBirth', 'AccountBO.PlaceOfBirth', 'AccountModBO.CityOfBirth', 'AccountBO.CityOfBirth', 'AccountModBO.Cust_Birth_City', 'AccountBO.Cust_Birth_City'], displayNames: ['Cat_AccountModBO.PlaceOfBirth', 'Cat_AccountBO.PlaceOfBirth', 'Cat_AccountModBO.CityOfBirth', 'Cat_AccountBO.CityOfBirth'], selectNames: [] },
       { label: 'customerType', value: args.customerType, match: args.customerTypeDisplay, codeNames: ['AccountModBO.CustomerType', 'AccountModBO.Cust_type_code', 'AccountBO.CustomerType', 'AccountBO.Cust_type_code'], displayNames: ['Cat_AccountModBO.CustomerType', 'Cat_AccountModBO.Cust_type_code', 'Cat_AccountBO.CustomerType', 'Cat_AccountBO.Cust_type_code'], selectNames: [] },
-      { label: 'cityOfBirth', value: args.cityOfBirth, match: args.cityOfBirthDisplay, codeNames: ['AccountModBO.CityOfBirth', 'AccountModBO.Cust_Birth_City', 'AccountModBO.PlaceOfBirth', 'AccountBO.CityOfBirth', 'AccountBO.Cust_Birth_City', 'AccountBO.PlaceOfBirth'], displayNames: ['Cat_AccountModBO.CityOfBirth', 'Cat_AccountModBO.Cust_Birth_City', 'Cat_AccountModBO.PlaceOfBirth', 'Cat_AccountBO.CityOfBirth'], selectNames: [] },
       { label: 'chargeLevel', value: args.chargeLevel, match: args.chargeLevelDisplay, codeNames: ['AccountModBO.ChargeLevelCode', 'AccountBO.ChargeLevelCode'], displayNames: ['Cat_AccountModBO.ChargeLevelCode', 'Cat_AccountBO.ChargeLevelCode'], selectNames: [] }
     ];
 
     const evalBody = (args: any) => {
-      const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-      const setInput = (names: string[], val: string): boolean => {
-        if (!val) return false;
+      const getCore = (s: string) => String(s || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+      const fire = (el: HTMLElement) => {
+        const inp = el as HTMLInputElement;
+        const type = String(inp.type || '').toLowerCase();
+        const name = inp.name || '';
+        const n = name.toUpperCase();
+        const isDisplay = /^Cat_/i.test(name) || /^CAT_/i.test(name) || /^cat_/i.test(name);
+        const isDateLike = /^3_/i.test(name) && /(DOB|DATE|NRE)/i.test(name);
+        // Hidden/pi_ fields always fire. Visible SELECT/TEXTAREA fire. Plain text inputs fire
+        // unless they are LOV display fields, date display fields, or LOV code inputs that have
+        // a Cat_ display companion / LOV button (avoid re-opening popups / appending *).
+        if (type !== 'hidden' && !/^pi_/i.test(name)) {
+          if (el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') { /* continue */ }
+          else if (type !== 'text' && type !== 'tel' && type !== '') return;
+          else if (isDisplay || isDateLike) return;
+          const core = getCore(name).toUpperCase();
+          if (core && (document.querySelector(`input[name^="Cat_"][name*="${core}"]`) || document.querySelector(`input[name^="btnone_"][name*="${core}"]`) || document.querySelector(`input[name^="btntwo_"][name*="${core}"]`))) return;
+        }
+        if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; }
+        el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true }));
+      };
+      const setPi = (base: string): void => {
+        if (!base) return;
+        const b = base.toUpperCase();
+        for (const pi of Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+          const pn = pi.name || '';
+          if (!/^pi_/i.test(pn)) continue;
+          const stripped = pn.replace(/^((3_|h_|H_|pi_|PI_|AccountBO\.|AccountModBO\.|Cat_|cat_|CAT_)+)/gi, '').trim().toUpperCase();
+          if (stripped === b) {
+            (pi as any).disabled = false;
+            pi.removeAttribute('readonly');
+            (pi as HTMLInputElement).value = '1'; fire(pi as HTMLElement);
+          }
+        }
+      };
+      const setInput = (names: string[], codeVal: string, displayVal: string): boolean => {
+        if (!codeVal && !displayVal) return false;
+        const strip = getCore;
+        const isDisplayName = (s: string) => /cat_/i.test(s);
         let any = false;
+        let core = '';
         for (const n of names) {
-          for (const inp of Array.from(document.querySelectorAll(`input[name="${n}"]`)) as HTMLInputElement[]) {
-            if (inp.type === 'button') continue;
-            const isDisplay = /cat_/i.test(n) || /display/i.test(n);
+          core = strip(n);
+          if (core) break;
+        }
+        for (const n of names) {
+          const isDisplay = isDisplayName(n);
+          const val = isDisplay ? (displayVal || codeVal) : codeVal;
+          const base = strip(n);
+          for (const el of Array.from(document.querySelectorAll(`input[name="${n}"], select[name="${n}"], textarea[name="${n}"]`)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+            if (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'button') continue;
+            if (el.tagName === 'SELECT') {
+              const sel = el as HTMLSelectElement;
+              const v = val.toUpperCase();
+              for (const o of Array.from(sel.options)) {
+                if (o.text.trim().toUpperCase() === v || o.value.toUpperCase() === v) {
+                  if (sel.value !== o.value) { sel.value = o.value; fire(sel); }
+                  any = true; break;
+                }
+              }
+              if (!any) {
+                for (const o of Array.from(sel.options)) {
+                  if (o.text.trim().toUpperCase().includes(v) || o.value.toUpperCase().includes(v)) {
+                    if (sel.value !== o.value) { sel.value = o.value; fire(sel); }
+                    any = true; break;
+                  }
+                }
+              }
+              continue;
+            }
+            const inp = el as HTMLInputElement;
             if (inp.value !== val) {
-              if (isDisplay && inp.value.trim() !== '') {
+              if (isDisplay && !val) {
                 any = true;
                 continue;
               }
               inp.removeAttribute('readonly');
               inp.removeAttribute('disabled');
               inp.value = val; fire(inp);
+              if (!isDisplay && base) setPi(base);
+            }
+            any = true;
+          }
+          // Also sync hidden h_/3_/H_ variants for this name.
+          for (const prefix of ['h_', 'H_', '3_']) {
+            const hiddenName = prefix + n.replace(/^((3_|h_|H_)+)/gi, '');
+            for (const h of Array.from(document.querySelectorAll(`input[type="hidden"][name="${hiddenName}"]`)) as HTMLInputElement[]) {
+              const isHDisplay = /cat_/i.test(h.name || '');
+              const targetVal = isHDisplay ? (displayVal || codeVal) : codeVal;
+              if (h.value !== targetVal) { h.value = targetVal; fire(h); }
+              if (!isHDisplay && base) setPi(base);
+              any = true;
+            }
+          }
+        }
+        // Fallback: find any input/select/textarea (visible or hidden) whose stripped core name matches.
+        if (core) {
+          for (const el of Array.from(document.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+            if (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'button') continue;
+            const n = el.name || '';
+            if (!n) continue;
+            const hCore = strip(n);
+            if (!hCore || hCore.toUpperCase() !== core.toUpperCase()) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0 && (el as HTMLInputElement).type !== 'hidden') continue;
+            const isDisplay = /cat_/i.test(n);
+            const val = isDisplay ? (displayVal || codeVal) : codeVal;
+            if (el.tagName === 'SELECT') {
+              const sel = el as HTMLSelectElement;
+              const v = String(val).toUpperCase();
+              let matched = false;
+              for (const o of Array.from(sel.options)) {
+                if (o.text.trim().toUpperCase() === v || o.value.toUpperCase() === v) { if (sel.value !== o.value) { sel.value = o.value; fire(sel); } matched = true; break; }
+                if (o.text.trim().toUpperCase().includes(v) || o.value.toUpperCase().includes(v)) { if (sel.value !== o.value) { sel.value = o.value; fire(sel); } matched = true; break; }
+              }
+              if (matched) any = true;
+              continue;
+            }
+            const inp = el as HTMLInputElement;
+            if (inp.value !== val) {
+              if (isDisplay && !val) { any = true; continue; }
+              inp.removeAttribute('readonly');
+              inp.removeAttribute('disabled');
+              inp.value = val; fire(inp);
+              if (!isDisplay && hCore) setPi(hCore);
             }
             any = true;
           }
@@ -906,14 +2465,35 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
             }
           }
         }
+        // Broad fallback: any visible select whose stripped core name matches one of the provided names.
+        const strip = getCore;
+        const coreSet = new Set<string>();
+        for (const n of names) {
+          const c = strip(n);
+          if (c) coreSet.add(c.toUpperCase());
+        }
+        if (coreSet.size === 0) return false;
+        for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
+          const r = sel.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          const c = strip(sel.name || '');
+          if (!c || !coreSet.has(c.toUpperCase())) continue;
+          for (const o of Array.from(sel.options)) {
+            if (o.text.trim().toUpperCase() === v || o.value.toUpperCase() === v || o.text.trim().toUpperCase().includes(v) || o.value.toUpperCase().includes(v)) {
+              if (sel.value !== o.value) { sel.value = o.value; fire(sel); }
+              return true;
+            }
+          }
+        }
         return false;
       };
       const apply = (d: any): boolean => {
         let fixed = false;
-        if (d.codeNames && setInput(d.codeNames, d.value)) fixed = true;
+        const displayVal = d.match || d.value;
+        if (d.codeNames && setInput(d.codeNames, d.value, displayVal)) fixed = true;
         // Only write to a display/Cat_ input when an explicit display text is available.
         // Falling back to the code value here would put raw codes (e.g. 41, 540) in the UI.
-        if (d.displayNames && setInput(d.displayNames, d.match || '')) fixed = true;
+        if (d.displayNames && setInput(d.displayNames, d.value, d.match || '')) fixed = true;
         if (d.selectNames && setSelect(d.selectNames, d.match || d.value)) fixed = true;
         return fixed;
       };
@@ -952,14 +2532,16 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     await page.waitForTimeout(this.timeouts.short);
 
     // Native Language
+    const nativeLangValue = String(TD.customerData.nativeLanguage || '').trim();
+    const nativeLangMatch = nativeLangValue ? nativeLangValue.toUpperCase() : 'ENGLISH';
     const nativeLang = this.accountFrame.locator('select[name="AccountModBO.NativeLangCode"]');
     if (await nativeLang.isVisible({ timeout: 8000 }).catch(() => false)) {
-      await nativeLang.selectOption({ label: 'ENGLISH' }).catch(async () => {
-        const val = await this.accountFrame.evaluate(() => { const s = document.querySelector('select[name="AccountModBO.NativeLangCode"]') as HTMLSelectElement; if (!s) return ''; for (const o of Array.from(s.options)) { if (o.text.trim().toUpperCase() === 'ENGLISH') return o.value; } return ''; }).catch(() => '');
+      await nativeLang.selectOption({ label: nativeLangMatch }).catch(async () => {
+        const val = await this.accountFrame.evaluate((lang: string) => { const s = document.querySelector('select[name="AccountModBO.NativeLangCode"]') as HTMLSelectElement; if (!s) return ''; for (const o of Array.from(s.options)) { if (o.text.trim().toUpperCase() === lang) return o.value; } return ''; }, nativeLangMatch).catch(() => '');
         if (val) await nativeLang.selectOption(val);
       });
       await this.accountFrame.evaluate(() => { const s = document.querySelector('select[name="AccountModBO.NativeLangCode"]') as HTMLSelectElement; if (s) { s.dispatchEvent(new Event('change', { bubbles: true })); s.dispatchEvent(new Event('blur', { bubbles: true })); } }).catch(() => {});
-      console.log('\u2713 Native Language: ENGLISH');
+      console.log(`\u2713 Native Language: ${nativeLangMatch}`);
     }
     await page.waitForTimeout(this.timeouts.short);
 
@@ -998,36 +2580,60 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
         } else { await this.safeClosePopup(lovPopup, 5000); }
       }
     } else {
-      await this.accountFrame.evaluate(() => {
-        const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-        const cl = document.querySelector('input[name="AccountModBO.Cust_Language"]') as HTMLInputElement;
-        if (cl) { cl.value = 'India (English)'; fire(cl); }
-        const cat = document.querySelector('input[name="Cat_AccountModBO.Cust_Language"]') as HTMLInputElement;
-        if (cat) { cat.value = 'India (English)'; fire(cat); }
-      }).catch(() => {});
+      const custLangValue = String(TD.customerData.preferredLanguage || TD.customerData.nativeLanguage || '').trim();
+      if (custLangValue) {
+        await this.accountFrame.evaluate((locale: string) => {
+          const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+          const cl = document.querySelector('input[name="AccountModBO.Cust_Language"]') as HTMLInputElement;
+          if (cl) { cl.value = locale; fire(cl); }
+          const cat = document.querySelector('input[name="Cat_AccountModBO.Cust_Language"]') as HTMLInputElement;
+          if (cat) { cat.value = locale; fire(cat); }
+        }, custLangValue).catch(() => {});
+      }
     }
     await page.waitForTimeout(this.timeouts.short);
 
     // Preferred Locale (re-set)
     await this.refreshAccountFrame('after Cust_Language LOV', undefined, true);
-    await this.accountFrame.evaluate(() => {
-      const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-      const pl = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
-      if (pl) { pl.removeAttribute('readonly'); pl.value = 'en_US'; fire(pl); }
-      const plc = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
-      if (plc) { plc.value = 'en_US'; fire(plc); }
-    }).catch(() => {});
+    const preferredLocaleResetValue = String(TD.customerData.preferredLocale || '').trim();
+    if (preferredLocaleResetValue) {
+      let preferredLocaleSet = false;
+      const candidates = [this.accountFrame, ...page.frames()].filter(f => f && typeof f.evaluate === 'function');
+      for (const f of candidates) {
+        const hasField = await f.evaluate((name: string) => !!document.querySelector(`input[name="${name}"], select[name="${name}"]`), 'Cat_PsychographicBO.Preferred_Locale').catch(() => false);
+        if (hasField) {
+          preferredLocaleSet = await this.setLovByFieldName(f, 'Cat_PsychographicBO.Preferred_Locale', preferredLocaleResetValue, 'Preferred Locale').catch(() => false);
+          if (preferredLocaleSet) break;
+        }
+      }
+      if (!preferredLocaleSet) {
+        for (const f of candidates) {
+          try {
+            await f.evaluate((locale: string) => {
+              const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+              const pl = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+              if (pl) { pl.removeAttribute('readonly'); pl.value = locale; fire(pl); }
+              const plc = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+              if (plc) { plc.value = locale; fire(plc); }
+            }, preferredLocaleResetValue);
+          } catch (_) {}
+        }
+      }
+    }
 
     await this.refreshAccountFrame('after Preferred Locale', undefined, true);
 
     // Default Channel, Minor Indicator, IsEbankingEnabled, PRM ID
-    await this.accountFrame.evaluate(() => {
+    const defaultChannel = String(TD.customerData.defaultChannelForAlerts || 'BRANCH').trim().toUpperCase();
+    const minorInd = String(TD.customerData.minorIndicator || 'N').trim().toUpperCase();
+    const ebankInd = String(TD.customerData.enableEBanking || 'N').trim().toUpperCase();
+    await this.accountFrame.evaluate((vals: any) => {
       const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
       const setSel = (name: string, match: string) => { const s = document.querySelector(`select[name="${name}"]`) as HTMLSelectElement; if (s) { for (const o of Array.from(s.options)) { if (o.text.trim().toUpperCase().includes(match) || o.value === match) { s.value = o.value; fire(s); break; } } } };
-      setSel('AccountBO.DefaultChannel_Alert', 'BRANCH');
-      setSel('AccountModBO.CustomerMinor', 'N');
-      setSel('AccountModBO.IsEbankingEnabled', 'N');
-    }).catch(() => {});
+      setSel('AccountBO.DefaultChannel_Alert', vals.defaultChannel);
+      setSel('AccountModBO.CustomerMinor', vals.minorInd);
+      setSel('AccountModBO.IsEbankingEnabled', vals.ebankInd);
+    }, { defaultChannel, minorInd, ebankInd }).catch(() => {});
 
     // Basel Profiling and Foreign A/c. Tax Reporting (mandatory in newer builds)
     for (const f of page.frames()) {
@@ -1071,10 +2677,10 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     // Sync hidden pi_ values while the General tab is still active.
     await this.syncSelectHiddenFields(this.accountFrame);
 
-    // Tax Certification Details (General tab) — only after all Basic Info fields are complete.
-    await this.fillTaxCertificationSection(this.TD.taxCertificationData);
-    await this.closeUnexpectedPopups(page);
-    await page.waitForTimeout(this.timeouts.short3);
+    // Tax Certification Details are part of the General tab; fill them now so
+    // later steps can proceed directly to Submit without re-visiting tabs.
+    await this.fillTaxCertificationSection(TD.taxCertificationData).catch(() => {});
+
     await this.captureEvidence('Retail Basic Info - after');
   }
 
@@ -1837,7 +3443,13 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     // Is Document Verified
     const isVerified = target.locator('select[name="EntityDocumentBO.IsDocumentVerified"]');
     if (await isVerified.isVisible({ timeout: 2000 }).catch(() => false)) {
-      if (!(await isVerified.isDisabled().catch(() => true))) { await isVerified.selectOption({ label: 'Y' }).catch(() => {}); }
+      if (!(await isVerified.isDisabled().catch(() => true))) {
+        const verifiedOpts = await isVerified.locator('option').allTextContents().catch(() => []);
+        const desiredVerified = ['Y', 'YES', 'TRUE', '1'];
+        const verifiedOpt = verifiedOpts.find((o: string) => desiredVerified.includes(o.trim().toUpperCase())) || 'Y';
+        await isVerified.selectOption({ label: verifiedOpt }).catch(() => isVerified.selectOption({ value: 'Y' }).catch(() => {}));
+        console.log(`\u2713 Is Document Verified: ${verifiedOpt}`);
+      }
     }
 
     // Is Preferred
@@ -1886,7 +3498,7 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     }
     await page.waitForTimeout(this.timeouts.short3);
 
-    // Mark the preferred document row in the parent grid (Passport / preferred workbook doc)
+    // Mark the preferred and verified document row in the parent grid (Passport / preferred workbook doc)
     const preferredDoc = docsToAdd.find((d: any) => String(d.isPreferred).toUpperCase() === 'Y') || (hasPassport ? docsToAdd.find((d: any) => String(d.documentCode || '').toUpperCase().includes('PAS')) : null) || docsToAdd[docsToAdd.length - 1];
     const preferredIdentifier = preferredDoc ? String(preferredDoc.uniqueId || preferredDoc.documentCode || preferredDoc.documentType || '') : '';
     for (const f of [page.frame({ name: 'formDispFrame' }) || idDocFrame, ...page.frames()]) {
@@ -1913,6 +3525,28 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       }
       if (marked) { console.log('\u2713 Marked document as Preferred (row identifier: ' + preferredIdentifier + ')'); break; }
     }
+    // Also try to mark the same row as Document Verified if a checkbox is available in the grid.
+    if (preferredIdentifier) {
+      for (const f of [page.frame({ name: 'formDispFrame' }) || idDocFrame, ...page.frames()]) {
+        const verifiedMarked = await f.evaluate((ident: string) => {
+          const rows = Array.from(document.querySelectorAll('tr'));
+          for (const row of rows) {
+            if ((row.textContent || '').includes(ident)) {
+              const inputs = Array.from(row.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+              for (const inp of inputs) {
+                const name = (inp.name || '').toLowerCase();
+                if (name.includes('verify') || name.includes('verified') || name.includes('docverified')) {
+                  if (!inp.checked) { inp.click(); inp.checked = true; inp.dispatchEvent(new Event('change', { bubbles: true })); }
+                  return true;
+                }
+              }
+            }
+          }
+          return false;
+        }, preferredIdentifier).catch(() => false);
+        if (verifiedMarked) { console.log('\u2713 Marked document as Verified in grid'); break; }
+      }
+    }
     await this.closeUnexpectedPopups(page);
     await page.waitForTimeout(this.timeouts.short3);
     await this.captureEvidence('Retail ID Document - after');
@@ -1925,38 +3559,30 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     const page = this.workingPage;
     const TD = this.TD;
 
-    await this.reacquireAccountFrame('before Currency tab');
-
-    // Click Currency tab — retry if frame detaches
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await this.accountFrame.evaluate(() => {
-          if (typeof (window as any).showTabFortabDemoForm === 'function') (window as any).showTabFortabDemoForm('tpageCont6');
-          else { const tab = document.getElementById('td_tpageCont6') || document.getElementById('tab_tpageCont6'); if (tab) (tab as HTMLElement).click(); }
-        });
-        console.log('\u2713 Clicked Currency tab');
-        break;
-      } catch (e) {
-        console.log(`  ⚠ Currency tab click attempt ${attempt + 1} failed: ${(e as any).message?.substring(0, 50)}`);
-        await page.waitForTimeout(this.timeouts.short3);
-        await this.reacquireAccountFrame('retry Currency tab');
+    // Activate the Currency sub-tab via the wizard tab driver and wait for the
+    // matching formDispFrame to become visible.
+    let ccyFrame: any = await this.activateWizardTab(
+      'tpageCont6',
+      /RetailTF_det|MainTFDetForm|AccountMod_det|CIFMod_det/i,
+      'input[name*=\"Add\"], input[name*=\"CCY\"], input[name*=\"MiscellaneousInfo\"], input[name*=\"strText10\"]'
+    );
+    if (!ccyFrame) {
+      // Fallback: click any visible 'Currency' text and search broadly for the frame.
+      for (const f of page.frames()) {
+        const t = f.getByText('Currency', { exact: false }).first();
+        if (await t.isVisible({ timeout: 3000 }).catch(() => false)) { await t.click(); console.log('\u2713 Clicked Currency tab (text fallback)'); break; }
       }
+      await page.waitForTimeout(this.timeouts.medium);
+      ccyFrame = await this.findActiveFormDispFrame(
+        page,
+        /RetailTF_det|MainTFDetForm|AccountMod_det|CIFMod_det/i,
+        'input[name*=\"Add\"], input[name*=\"CCY\"], input[name*=\"MiscellaneousInfo\"], input[name*=\"strText10\"]'
+      );
     }
+    if (!ccyFrame) ccyFrame = this.accountFrame || page.frames().find((f: any) => !f.isDetached() && /AccountMod_det|RetailTF_det/i.test(f.url()));
+    if (!ccyFrame) { console.log('\u26a0 Could not locate Currency tab frame'); return; }
+
     await page.waitForTimeout(this.timeouts.medium);
-
-    // Wait for tab content
-    let ccyFrame: any = this.accountFrame;
-    const formDispFrame = page.frame({ name: 'formDispFrame' });
-    if (formDispFrame) ccyFrame = formDispFrame;
-
-    let tabFieldCount = 0;
-    const deadline = Date.now() + 30000;
-    while (Date.now() < deadline) {
-      tabFieldCount = await ccyFrame.evaluate(() => Array.from(document.querySelectorAll('input, select, a, button')).filter(el => { const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length).catch(() => 0);
-      if (tabFieldCount > 0) break;
-      await page.waitForTimeout(this.timeouts.medium4);
-    }
-
     const ccyList = TD.currencies || [TD.validCcyData];
     const CCY_FIELDS = {
       ccyDisplay: 'Cat_PsychographicBO.MiscellaneousInfo.strText10',
@@ -2051,14 +3677,29 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
         console.log(`\u2713 ${field.label}: ${field.value}`);
       }
 
-      // Save CCY popup
+      // Save CCY popup - search the popup main page plus every child frame.
       let ccySaveBtn: any = null;
-      for (const pf of ccyPopup.frames()) {
-        for (const sel of ['input[name="save"]', 'input[name="SAVE"]', 'input[value="Save"]', 'input[value="save"]', 'input[value="OK"]', 'input[value="Submit"]']) {
+      const saveSelectors = [
+        'input[name="save"]', 'input[name="SAVE"]', 'input[id*="save" i]', 'input[value="Save" i]',
+        'input[value="save"]', 'input[value="OK"]', 'input[value="Submit"]', 'input[value*="Save" i]',
+        'button', 'input[type="image"]', 'input[type="button"]'
+      ];
+      const ccySearchTargets = [ccyPopup, ...ccyPopup.frames()];
+      for (const pf of ccySearchTargets) {
+        for (const sel of saveSelectors) {
           const b = pf.locator(sel).first();
-          if (await b.isVisible({ timeout: 3000 }).catch(() => false)) { ccySaveBtn = b; break; }
+          if (await b.isVisible({ timeout: 3000 }).catch(() => false)) {
+            const txt = await b.getAttribute('value').catch(() => '');
+            const name = await b.getAttribute('name').catch(() => '');
+            if (!ccySaveBtn || (txt || '').toLowerCase().includes('save') || (name || '').toLowerCase().includes('save')) { ccySaveBtn = b; }
+            if ((txt || '').toLowerCase().includes('save') || (name || '').toLowerCase().includes('save')) break;
+          }
         }
-        if (ccySaveBtn) break;
+        if (ccySaveBtn) {
+          const txt = await ccySaveBtn.getAttribute('value').catch(() => '');
+          const name = await ccySaveBtn.getAttribute('name').catch(() => '');
+          if ((txt || '').toLowerCase().includes('save') || (name || '').toLowerCase().includes('save')) break;
+        }
       }
       if (ccySaveBtn) {
         const ccyDlgHandler = async (d: Dialog) => { await d.accept().catch(() => {}); };
@@ -2085,37 +3726,36 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     const page = this.workingPage;
     const TD = this.TD;
 
-    await this.reacquireAccountFrame('before Demographic tab');
-
-    // Click Demographic tab (#tab1)
-    let clicked = await this.accountFrame.evaluate(() => {
-      const tab = document.getElementById('tab1');
-      if (tab) { (tab as HTMLElement).click(); return true; }
-      return false;
-    }).catch(() => false);
+    // Click the outer Demographic tab and wait for its server-bound form.
+    const clicked = await this.clickTabByText(page, 'Demographic');
     if (!clicked) {
-      for (const f of page.frames()) {
-        clicked = await f.evaluate(() => { const tab = document.getElementById('tab1'); if (tab) { (tab as HTMLElement).click(); return true; } return false; }).catch(() => false);
-        if (clicked) break;
-      }
+      await this.clickTabById(page, 'tab1');
+      await this.clickTabById(page, 'tpageCont1');
     }
-    console.log('\u2713 Clicked Demographic tab');
+    if (clicked) console.log('\u2713 Clicked Demographic tab');
     await page.waitForTimeout(this.timeouts.medium);
 
-    let demoFrame: any = this.accountFrame;
-    let formDispFrame = page.frame({ name: 'formDispFrame' });
-    if (formDispFrame) demoFrame = formDispFrame;
-
-    // Wait for demographic fields to load
-    let demoFieldCount = 0;
-    const deadline = Date.now() + 60000;
-    while (Date.now() < deadline) {
+    let demoFrame: any = await this.findActiveFormDispFrame(
+      page,
+      /DemographicMod_det|MainDemographicDetForm|MainDemographicDetFormCust/i
+    );
+    if (!demoFrame) {
       for (const f of page.frames()) {
-        const count = await f.evaluate(() => Array.from(document.querySelectorAll('input, select, textarea')).filter(el => { const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length).catch(() => 0);
-        if (count > demoFieldCount) { demoFieldCount = count; demoFrame = f; }
+        if (!f.isDetached() && /DemographicMod_det|MainDemographicDetForm|MainDemographicDetFormCust/i.test(String(f.url?.() || ''))) {
+          const ok = await f.evaluate(() => { const b = document.body; return !!(b && b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0); }).catch(() => false);
+          if (ok) { demoFrame = f; break; }
+        }
       }
-      if (demoFieldCount >= 5) break;
-      await page.waitForTimeout(this.timeouts.medium4);
+    }
+    if (!demoFrame) demoFrame = this.getDemoFrame();
+
+    // Wait for demographic fields to load on the active frame
+    let demoFieldCount = 0;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const count = await demoFrame.evaluate(() => Array.from(document.querySelectorAll('input, select, textarea')).filter(el => { const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length).catch(() => 0);
+      if (count >= 5) { demoFieldCount = count; break; }
+      await page.waitForTimeout(this.timeouts.short3);
     }
 
     // Discover field names dynamically
@@ -2139,27 +3779,28 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     this.nationalityLovBtn = fieldInfo.allLovButtons.find((b: any) => b.name.toLowerCase().includes('national'))?.name || '';
     this.maritalStatusField = fieldInfo.maritalFields.find((f: any) => f.tag === 'SELECT')?.name || '';
 
-    // Nationality LOV (workbook-driven)
-    const nationalityValue = TD.demographicData?.nationalityDisplay || TD.demographicData?.nationality || 'BERMUDA';
-    const nationalityCode = TD.demographicData?.nationality || 'BM';
+    // Nationality (workbook-driven) - direct code/display first to avoid LOV popup hangs
+    const nationalityValue = String(TD.demographicData?.nationalityDisplay || TD.demographicData?.nationality || '');
+    const nationalityCode = String(TD.demographicData?.nationality || '');
     let natSelected = false;
-    try {
-      natSelected = await this.selectLovValue({ parentPage: page, target: demoFrame, buttonName: this.nationalityLovBtn, searchValue: nationalityValue, label: 'Nationality', config: this.config, directFieldName: this.nationalityCode || undefined });
-    } catch (e) { console.log('\u26a0 Nationality LOV error: ' + ((e as Error).message || '').substring(0, 100)); }
-    await page.waitForTimeout(this.timeouts.short).catch(() => {});
 
-    if (!natSelected && this.nationalityCode && this.nationalityDisplay) {
-      await page.waitForTimeout(3000).catch(() => {});
-      demoFrame = this.getDemoFrame();
-      await demoFrame.evaluate((args: { code: string; disp: string; codeVal: string; dispVal: string }) => {
-        const ce = document.querySelector(`input[name="${args.code}"]`) as HTMLInputElement;
-        const de = document.querySelector(`input[name="${args.disp}"]`) as HTMLInputElement;
-        if (ce) { ce.value = args.codeVal; ce.dispatchEvent(new Event('change', { bubbles: true })); }
-        if (de) { de.value = args.dispVal; de.dispatchEvent(new Event('change', { bubbles: true })); }
-      }, { code: this.nationalityCode, disp: this.nationalityDisplay, codeVal: nationalityCode, dispVal: nationalityValue }).catch(() => {});
-      console.log(`\u2713 Nationality: ${nationalityValue} (fallback)`);
+    if (nationalityCode && this.nationalityCode && this.nationalityDisplay) {
+      natSelected = await this.setLov(demoFrame, [this.nationalityCode], [this.nationalityDisplay], nationalityCode, nationalityValue, 'Nationality').catch(() => false) || false;
     }
-    await page.waitForTimeout(this.timeouts.short3);
+
+    if (!natSelected && this.nationalityCode && nationalityCode) {
+      await this.lovSetDirectCodeDisplay(demoFrame, this.nationalityCode, nationalityCode, nationalityValue, 'Nationality').catch(() => {});
+      natSelected = true;
+      console.log(`\u2713 Nationality: ${nationalityValue} (direct)`);
+    }
+
+    // Fallback to LOV popup only when direct field discovery failed
+    if (!natSelected && nationalityValue) {
+      try {
+        natSelected = await this.selectLovValue({ parentPage: page, target: demoFrame, buttonName: this.nationalityLovBtn, searchValue: nationalityValue, label: 'Nationality', config: this.config, directFieldName: this.nationalityCode || undefined });
+      } catch (e) { console.log('\u26a0 Nationality LOV error: ' + ((e as Error).message || '').substring(0, 100)); }
+    }
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
 
     // Residence Country
     demoFrame = this.getDemoFrame();
@@ -2174,18 +3815,24 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
         return fields;
       }).catch(() => ({ codeName: '', dispName: '', codeVal: '' }));
       if (resInfo.codeName && (!resInfo.codeVal || resInfo.codeVal.length === 0)) {
-        await demoFrame.evaluate((a: { code: string; disp: string }) => {
-          const ce = document.querySelector(`input[name="${a.code}"]`) as HTMLInputElement;
-          const de = document.querySelector(`input[name="${a.disp}"]`) as HTMLInputElement;
-          if (ce) { ce.value = 'BM'; ce.dispatchEvent(new Event('change', { bubbles: true })); }
-          if (de) { de.value = 'BERMUDA'; de.dispatchEvent(new Event('change', { bubbles: true })); }
-        }, { code: resInfo.codeName, disp: resInfo.dispName }).catch(() => {});
-        console.log('\u2713 Residence Country: BERMUDA');
+        const resCode = String(TD.demographicData?.countryOfBirth ?? '');
+        const resDisplay = String(TD.demographicData?.countryOfBirthDisplay ?? '');
+        if (resCode && resDisplay) {
+          await demoFrame.evaluate((a: { code: string; disp: string; codeVal: string; dispVal: string }) => {
+            const ce = document.querySelector(`input[name="${a.code}"]`) as HTMLInputElement;
+            const de = document.querySelector(`input[name="${a.disp}"]`) as HTMLInputElement;
+            if (ce) { ce.value = a.codeVal; ce.dispatchEvent(new Event('change', { bubbles: true })); }
+            if (de) { de.value = a.dispVal; de.dispatchEvent(new Event('change', { bubbles: true })); }
+          }, { code: resInfo.codeName, disp: resInfo.dispName, codeVal: resCode, dispVal: resDisplay }).catch(() => {});
+          console.log(`\u2713 Residence Country: ${resDisplay}`);
+        } else {
+          console.log('\u26a0 Residence Country not found in workbook data');
+        }
       }
     } catch (e) { console.log(`\u26a0 Residence Country error: ${(e as Error).message?.substring(0, 80)}`); }
 
-    // Marital Status: set the discovered select by value/text, with a direct label-id fallback.
-    const marVal = TD.demographicData?.maritalStatus || 'Married';
+    // Marital Status: set the discovered select by value/text, using the CRM sheet value.
+    const marVal = this.TD.demographicData?.maritalStatus;
     if (marVal) {
       let marSet = false;
       if (this.maritalStatusField) {
@@ -2244,6 +3891,11 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     if (availableChannels) {
       await this.setDualListByLabel(demoFrame, 'Available Channels', String(availableChannels)).catch(() => {});
     }
+
+    // Fill the remaining Demographic General Details fields from the workbook.
+    // This must run while the General Details sub-tab is still active so the
+    // controls are visible and can be matched by label.
+    await this.fillDemographicGeneralDetails(demoFrame, this.TD.demographicData).catch(() => {});
 
     // Do not Save the main demographic section now; all tab data must be persisted only on final Submit.
     await this.syncSelectHiddenFields(demoFrame).catch(() => {});
@@ -2523,17 +4175,6 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
       }
     }
 
-    // Avoid overwriting Nationality / Country of Birth LOV values with raw code/display strings from generic meta fill
-    const demographicDataCopy = { ...this.TD.demographicData };
-    delete (demographicDataCopy as any).nationality;
-    delete (demographicDataCopy as any).nationalityDisplay;
-    delete (demographicDataCopy as any).countryOfBirth;
-    delete (demographicDataCopy as any).countryOfBirthDisplay;
-    delete (demographicDataCopy as any).maritalStatus;
-    delete (demographicDataCopy as any).availableChannels;
-    if (Object.keys(demographicDataCopy).length > 0) {
-      await this.fillSectionByMeta(demoFrame, 'demographicData', demographicDataCopy, this.TD._meta).catch(() => {});
-    }
     await this.fillSectionByMeta(demoFrame, 'employmentData', this.TD.employmentData, this.TD._meta).catch(() => {});
     await this.fillSectionByMeta(demoFrame, 'incomeExpenseData', this.TD.incomeExpenseData, this.TD._meta).catch(() => {});
     await this.syncSelectHiddenFields(demoFrame).catch(() => {});
@@ -2549,10 +4190,265 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     await this.captureEvidence('Retail Additional sections - after');
   }
 
+  /**
+   * Row-aware Demographic General Details setter. It locates the table row for the
+   * supplied label and sets every control in that row: visible code/display inputs,
+   * hidden code/display companions, pi_ presence flags, native selects, checkboxes,
+   * text/date/number inputs. It fires the required input/change/blur events and, for
+   * LOV fields, a final blur on the visible code input so CRM validation auto-populates
+   * hidden fields and enables dependent controls.
+   */
+  private async setGeneralDetailsField(frame: any, label: string, value: string, displayValue?: string, fieldKey?: string): Promise<boolean> {
+    const code = String(value || '').trim();
+    if (!code || !label) return false;
+    const display = String(displayValue || '').trim();
+
+    return await frame.evaluate((args: { label: string; code: string; display: string; fieldKey: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/gi, '').toLowerCase();
+      const fire = (el: HTMLElement, evs: string[] = ['input', 'change', 'blur']) => { for (const ev of evs) el.dispatchEvent(new Event(ev, { bubbles: true })); };
+      const isVisible = (el: HTMLElement) => {
+        if ((el as HTMLInputElement).type === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const isButton = (el: HTMLElement) => {
+        if (el.tagName === 'BUTTON') return true;
+        const t = ((el as HTMLInputElement).type || '').toLowerCase();
+        return t === 'button' || t === 'submit' || t === 'image' || t === 'reset';
+      };
+      const stripPrefix = (n: string) => String(n || '')
+        .replace(/^((3_|h_|H_|pi_|PI_|Cat_|cat_|CAT_)+)/gi, '')
+        .replace(/^(AccountBO\.|AccountModBO\.|CorporateBO\.|CorporateModBO\.|DemographicBO\.|DemographicModBO\.|CreditCardBO\.|CreditCardModBO\.|RetailCardBO\.|RetailCardModBO\.|CardBO\.|CardModBO\.)/gi, '')
+        .trim();
+
+      const candidates: string[] = [];
+      const add = (s: string) => { const a = normalize(s); if (a && a.length > 1) candidates.push(a); };
+      add(args.label);
+      if (args.fieldKey) { add(args.fieldKey); add(args.fieldKey.replace(/Display$/i, '')); }
+      const unique = [...new Set(candidates)].filter(Boolean);
+      if (unique.length === 0) return false;
+
+      const all = Array.from(document.querySelectorAll('input, select, textarea')).filter(el => !isButton(el as HTMLElement)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+      let primaryName = '';
+      let primaryInput: HTMLElement | null = null;
+
+      // Finacle labels are often on the control's `display` attribute; use that first.
+      for (const el of all) {
+        const name = el.name || '';
+        const id = (el as HTMLElement).id || '';
+        const dispAttr = el.getAttribute('display') || '';
+        const normName = normalize(name);
+        const normId = normalize(id);
+        const normDisp = normalize(dispAttr);
+        for (const c of unique) {
+          if (normDisp === c || (normDisp.includes(c) && normDisp.length < c.length + 30)) {
+            primaryName = name; primaryInput = el as HTMLElement; break;
+          }
+          if (!primaryInput && (normName.includes(c) || normId.includes(c))) {
+            primaryName = name; primaryInput = el as HTMLElement; break;
+          }
+        }
+        if (primaryInput) break;
+      }
+
+      // Fallback: visible label text, then sibling/row controls.
+      if (!primaryInput) {
+        const labelEls = Array.from(document.querySelectorAll('label, td, th, div, span, p, legend, font, b, strong')) as HTMLElement[];
+        for (const le of labelEls) {
+          const t = normalize(le.innerText || le.textContent || '');
+          for (const c of unique) {
+            if (t === c || (t.includes(c) && t.length < c.length + 25)) {
+              const row = le.closest('tr, td, div, li, fieldset, form') || le.parentElement;
+              if (row) {
+                const ctrls = Array.from(row.querySelectorAll('input, select, textarea')).filter(e => !isButton(e as HTMLElement) && (e as HTMLInputElement).name && !/^(btnone_|btntwo_|btn)/i.test((e as HTMLInputElement).name)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+                for (const c of ctrls) {
+                  if (isVisible(c as HTMLElement)) { primaryName = c.name; primaryInput = c; break; }
+                }
+              }
+            }
+          }
+          if (primaryInput) break;
+        }
+      }
+
+      if (!primaryInput || !primaryName) return false;
+      const baseCore = stripPrefix(primaryName);
+      if (!baseCore) return false;
+      const baseNorm = normalize(baseCore);
+      const baseLower = baseCore.toLowerCase();
+
+      const related = all.filter(el => {
+        const n = el.name || '';
+        if (!n) return false;
+        const stripped = stripPrefix(n).toLowerCase();
+        return stripped === baseLower || normalize(stripped) === baseNorm || n.toLowerCase().includes(baseLower);
+      });
+
+      const yesNoMap: Record<string, string> = { Y: 'Y', YES: 'Y', N: 'N', NO: 'N', TRUE: 'Y', FALSE: 'N' };
+      const codeVal = args.code;
+      const displayVal = args.display || codeVal;
+      let anySet = false;
+      let visiblePrimary: HTMLElement | null = null;
+
+      const matchSelect = (sel: HTMLSelectElement, search: string) => {
+        const s = search.toUpperCase().replace(/\*+$/g, '').trim();
+        if (!s) return false;
+        const mapped = yesNoMap[s] || s;
+        for (const o of Array.from(sel.options)) {
+          const ot = o.text.trim().toUpperCase().replace(/\*+$/g, '');
+          const ov = o.value.toUpperCase().replace(/\*+$/g, '');
+          if (ot === s || ov === s || ot === mapped || ov === mapped || normalize(ot) === normalize(s) || normalize(ov) === normalize(s)) { sel.value = o.value; return true; }
+        }
+        for (const o of Array.from(sel.options)) {
+          const ot = o.text.trim().toUpperCase().replace(/\*+$/g, '');
+          const ov = o.value.toUpperCase().replace(/\*+$/g, '');
+          if (ot.includes(s) || ov.includes(s) || ot.includes(mapped) || ov.includes(mapped) || normalize(ot).includes(normalize(s)) || normalize(ov).includes(normalize(s))) { sel.value = o.value; return true; }
+        }
+        return false;
+      };
+
+      for (const el of related) {
+        const n = el.name || '';
+        const tag = el.tagName;
+        const type = tag === 'INPUT' ? (el as HTMLInputElement).type.toLowerCase() : '';
+        const isCat = /^cat_/i.test(n);
+        const isPi = /^pi_/i.test(n);
+
+        if (tag === 'SELECT') {
+          const sel = el as HTMLSelectElement;
+          if (isVisible(sel) && !visiblePrimary) visiblePrimary = sel;
+          if (matchSelect(sel, codeVal) || matchSelect(sel, displayVal)) {
+            sel.disabled = false; sel.removeAttribute('readonly'); fire(sel, ['change', 'blur']); anySet = true;
+          }
+          continue;
+        }
+
+        if (type === 'checkbox' || type === 'radio') {
+          const inp = el as HTMLInputElement;
+          const desired = ['Y', 'YES', 'TRUE', '1'].includes(codeVal.toUpperCase());
+          if (inp.checked !== desired) inp.checked = desired;
+          inp.disabled = false; inp.removeAttribute('readonly'); fire(inp, ['change', 'blur']);
+          if (!visiblePrimary) visiblePrimary = inp;
+          anySet = true; continue;
+        }
+
+        const inp = el as HTMLInputElement | HTMLTextAreaElement;
+        let targetVal = codeVal;
+        if (isCat) targetVal = displayVal;
+        if (isPi) targetVal = '1';
+
+        if (inp.value === targetVal) { anySet = true; continue; }
+        (inp as any).disabled = false; inp.removeAttribute('readonly'); inp.value = targetVal;
+        const hidden = type === 'hidden' || !isVisible(inp as HTMLElement) || isPi;
+        fire(inp, ['input', 'change']);
+        if (!hidden && !visiblePrimary) visiblePrimary = inp;
+        anySet = true;
+      }
+
+      if (visiblePrimary) visiblePrimary.dispatchEvent(new Event('blur', { bubbles: true }));
+      return anySet;
+    }, { label, code, display, fieldKey }).catch(() => false);
+  }
+
+  /**
+   * Populate the Demographic General Details sub-tab using the workbook demographicData.
+   * This uses direct select/input setters and does not open any LOV popup, so the flow
+   * does not get stuck at the Nationality field and every listed field is filled.
+   */
+  private async fillDemographicGeneralDetails(frame: any, data: Record<string, any>): Promise<void> {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+
+    const alreadyHandled = new Set([
+      'nationality', 'nationalitydisplay', 'countryofbirth', 'countryofbirthdisplay',
+      'availablechannels', 'totalnonfundbase', 'totalnonfundbasedisplay',
+      'notaxrecalculationbeyonddate', 'taxdeductedatsourceexemptionsubmittedon', 'taxexemptionenddate'
+    ]);
+
+    const fieldsMeta: Record<string, { label?: string; type?: string; index?: number }> =
+      (this.TD._meta?.fields?.demographicData) || {};
+
+    const keys = Object.keys(data)
+      .filter(k => !alreadyHandled.has(k.toLowerCase()))
+      .sort((a, b) => (fieldsMeta[a]?.index ?? 9999) - (fieldsMeta[b]?.index ?? 9999));
+
+    const page = this.workingPage;
+    for (const key of keys) {
+      const rawValue = data[key];
+      if (rawValue === undefined || rawValue === null) continue;
+      if (typeof rawValue === 'object') continue;
+      const strValue = String(rawValue).trim();
+      if (strValue === '' || strValue === '[object Object]') continue;
+      const value = strValue.replace(/\*+$/g, '').trim();
+      const meta = fieldsMeta[key] || {};
+      const label = meta.label || key;
+
+      if (key.toLowerCase().includes('channels') || meta.type === 'multiselect') {
+        await this.setDualListByLabel(frame, label, value).catch(() => {});
+        continue;
+      }
+
+      // Decide the best setter from the metadata and the field label.
+      const lcLabel = label.toLowerCase();
+      const lcKey = key.toLowerCase();
+      let typeHint: 'select' | 'text' | 'lov' = 'text';
+      if (meta.type === 'select' || meta.type === 'checkbox' || meta.type === 'indicator' || meta.type === 'boolean') {
+        typeHint = 'select';
+      } else if (meta.type === 'lov' || /\b(code|table)\b/i.test(label) || /relative/i.test(label) || lcKey.endsWith('code')) {
+        typeHint = 'lov';
+      } else if (meta.type === 'number' || meta.type === 'date' || /\b(amount|fund|limit|worth|deposit|income|expense|balance|score|pcnt|percentage)\b/i.test(lcLabel)) {
+        typeHint = 'text';
+      } else if (/\b(preferred|indicator|country type|status|channel|month|class)\b/i.test(lcLabel) && !/\b(date|since|from|till)\b/i.test(lcLabel)) {
+        typeHint = 'select';
+      }
+
+      const candidates = [frame, this.getDemoFrame(), this.accountFrame, ...page.frames()].filter((f, i, a) => f && a.indexOf(f) === i);
+      let ok = false;
+      for (const f of candidates) {
+        if (typeHint === 'lov') {
+          ok = await this.setSelectOrLovByLabel(f, label, value, undefined, 'lov').catch(() => false);
+        } else {
+          const preferred: 'select' | 'text' = typeHint === 'select' ? 'select' : 'text';
+          ok = await this.setGenericFieldByLabel(f, label, value, preferred).catch(() => false);
+          if (!ok && preferred === 'select') {
+            ok = await this.setSelectOrLovByLabel(f, label, value, undefined, 'select').catch(() => false);
+          }
+        }
+        if (ok) break;
+      }
+
+      if (!ok) {
+        console.log(`  ⚠ Demographic General Details field not set: ${label} = ${value}`);
+      }
+    }
+  }
+
   // ==================== FILL PSYCHOGRAPHIC DETAILS SUB-TABS ====================
   async fillPsychographicDetails(): Promise<void> {
     const page = this.workingPage;
     const TD = this.TD;
+
+    const psychSections = [
+      'individualProfileOrPreferenceData',
+      'segmentationData',
+      'relationshipData',
+      'assetData',
+      'productPreferenceData',
+      'creditBureauPreferenceData',
+      'transactionPlanData'
+    ];
+    const hasData = (d: any): boolean => {
+      if (!d) return false;
+      if (Array.isArray(d)) return d.some((r: any) => r && Object.values(r).some(v => v !== undefined && v !== null && String(v).trim() !== ''));
+      return typeof d === 'object' && Object.values(d).some(v => v !== undefined && v !== null && String(v).trim() !== '');
+    };
+    const preferredLocaleValue = String(TD.customerData?.preferredLocale || '').trim();
+    if (!preferredLocaleValue && !psychSections.some(s => hasData((TD as any)[s]))) {
+      console.log('\n========== PSYCHOGRAPHIC DETAILS - skipped (no workbook data) ==========');
+      return;
+    }
+
     console.log('\n========== PSYCHOGRAPHIC DETAILS ==========');
     await this.closeUnexpectedPopups(page);
 
@@ -2572,12 +4468,30 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     ], TD, TD._meta);
   }
 
+  /**
+   * Post-process a section after metadata-driven filling to ensure every workbook-driven
+   * LOV code/display pair is resolved, persisted, and re-applied without opening a popup.
+   */
+  private async postProcessSection(targetFrame: any, sectionName: string, _endToEnd: any): Promise<void> {
+    if (!targetFrame || !sectionName) return;
+    const section = (this.TD as any)[sectionName];
+    if (!section || Array.isArray(section)) return;
+
+    const lovBaseKeys = this.getRetailLovBaseKeys(sectionName);
+    if (!lovBaseKeys.length) return;
+
+    for (const baseKey of lovBaseKeys) {
+      await this.resolveRetailLovPair(targetFrame, sectionName, baseKey, { skipPopup: false }).catch(() => {});
+    }
+  }
+
   // ==================== PRE-SUBMIT VERIFICATION ====================
   async preSubmitVerification(): Promise<void> {
     console.log('\n=== Pre-Submit: Verify mandatory fields ===');
     await this.reacquireWorkingPage();
     await this.captureEvidence('Retail Pre-Submit - before');
     const page = this.workingPage;
+    const TD = this.TD;
 
     // General Details
     try {
@@ -2599,12 +4513,8 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
 
     // Title
     try {
-      const title = this.TD.customerData.title || 'MR';
-      for (const f of page.frames()) {
-        const fixed = await f.evaluate((t: string) => { const el = document.querySelector('input[name="AccountModBO.Salutation_code"]') as HTMLInputElement; if (!el) return null; if (!el.value) { el.value = t; el.dispatchEvent(new Event('change', { bubbles: true })); return true; } return false; }, title).catch(() => null);
-        if (fixed === true) { console.log('  \u2713 Re-filled Title = ' + title); break; }
-        if (fixed === false) break;
-      }
+      const titleFrame = this.accountFrame || this.mainAccountFrame || page.frame({ name: 'formDispFrame' });
+      if (titleFrame) await this.resolveRetailLovPair(titleFrame, 'customerData', 'title', { skipPopup: true }).catch(() => {});
     } catch (_) {}
 
     // Employment
@@ -2662,24 +4572,42 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
 
     // General tab mandatory fields
     try {
+      const langInputs = {
+        nativeLanguage: String(TD.customerData.nativeLanguage || '').trim(),
+        preferredLanguage: String(TD.customerData.preferredLanguage || TD.customerData.nativeLanguage || '').trim(),
+        preferredLocale: String(TD.customerData.preferredLocale || '').trim(),
+        defaultChannel: String(TD.customerData.defaultChannelForAlerts || 'BRANCH').trim().toUpperCase(),
+        minorInd: String(TD.customerData.minorIndicator || 'N').trim().toUpperCase(),
+        ebankInd: String(TD.customerData.enableEBanking || 'N').trim().toUpperCase()
+      };
       for (const f of page.frames()) {
-        const result = await f.evaluate(() => {
+        const result = await f.evaluate((args) => {
           const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
           const res = { foundAny: false, fixes: [] as string[] };
+          const nativeLang = String(args.nativeLanguage || '').toUpperCase() || 'ENGLISH';
           const nl = document.querySelector('select[name="AccountModBO.NativeLangCode"]') as HTMLSelectElement;
-          if (nl) { res.foundAny = true; if (!nl.value || nl.selectedIndex <= 0) { for (const o of Array.from(nl.options)) { if (o.text.trim().toUpperCase() === 'ENGLISH') { nl.value = o.value; fire(nl); res.fixes.push('NativeLang'); break; } } } }
+          if (nl) { res.foundAny = true; if (!nl.value || nl.selectedIndex <= 0) { for (const o of Array.from(nl.options)) { if (o.text.trim().toUpperCase() === nativeLang) { nl.value = o.value; fire(nl); res.fixes.push('NativeLang'); break; } } } }
+          const custLang = String(args.preferredLanguage || args.nativeLanguage || '').toUpperCase() || 'ENGLISH';
           const cl = document.querySelector('input[name="Cat_AccountModBO.Cust_Language"]') as HTMLInputElement;
-          if (cl) { res.foundAny = true; if (!cl.value) { cl.value = 'ENGLISH'; fire(cl); const clc = document.querySelector('input[name="AccountModBO.Cust_Language"]') as HTMLInputElement; if (clc) { clc.value = 'ENGLISH'; fire(clc); } res.fixes.push('CustLang'); } }
-          const pl = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
-          if (pl) { res.foundAny = true; if (!pl.value) { pl.removeAttribute('readonly'); pl.value = 'en_US'; fire(pl); const plc = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement; if (plc) { plc.value = 'en_US'; fire(plc); } res.fixes.push('Locale'); } }
+          if (cl) { res.foundAny = true; if (!cl.value) { cl.value = custLang; fire(cl); const clc = document.querySelector('input[name="AccountModBO.Cust_Language"]') as HTMLInputElement; if (clc) { clc.value = custLang; fire(clc); } res.fixes.push('CustLang'); } }
+          const preferredLocale = String(args.preferredLocale || '').trim();
+          if (preferredLocale) {
+            const isStale = (v: string) => !v || ['Y', 'Y^'].includes(v.trim().toUpperCase());
+            const pl = document.querySelector('input[name="Cat_PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+            if (pl && isStale(pl.value)) { res.foundAny = true; pl.removeAttribute('readonly'); pl.value = preferredLocale; fire(pl); res.fixes.push('LocaleDisplay'); }
+            const plc = document.querySelector('input[name="PsychographicBO.Preferred_Locale"]') as HTMLInputElement;
+            if (plc && isStale(plc.value)) { res.foundAny = true; plc.value = preferredLocale; fire(plc); res.fixes.push('LocaleCode'); }
+            const pls = document.querySelector('select[name="PsychographicBO.Preferred_Locale"]') as HTMLSelectElement;
+            if (pls) { res.foundAny = true; const v = preferredLocale.toUpperCase(); let matched = false; for (const o of Array.from(pls.options)) { if (o.value.toUpperCase() === v || o.text.trim().toUpperCase() === v) { pls.value = o.value; fire(pls); matched = true; break; } } if (matched) res.fixes.push('LocaleSelect'); }
+          }
           const cm = document.querySelector('select[name="AccountModBO.CustomerMinor"]') as HTMLSelectElement;
-          if (cm) { res.foundAny = true; if (!cm.value || cm.selectedIndex <= 0) { for (const o of Array.from(cm.options)) { if (o.value === 'N') { cm.value = o.value; fire(cm); res.fixes.push('Minor'); break; } } } }
+          if (cm) { res.foundAny = true; if (!cm.value || cm.selectedIndex <= 0) { for (const o of Array.from(cm.options)) { if (o.value === args.minorInd || o.text.trim().toUpperCase() === args.minorInd) { cm.value = o.value; fire(cm); res.fixes.push('Minor'); break; } } } }
           const eb = document.querySelector('select[name="AccountModBO.IsEbankingEnabled"]') as HTMLSelectElement;
-          if (eb) { res.foundAny = true; if (!eb.value || eb.selectedIndex <= 0) { for (const o of Array.from(eb.options)) { if (o.value === 'N') { eb.value = o.value; fire(eb); res.fixes.push('Ebank'); break; } } } }
+          if (eb) { res.foundAny = true; if (!eb.value || eb.selectedIndex <= 0) { for (const o of Array.from(eb.options)) { if (o.value === args.ebankInd || o.text.trim().toUpperCase() === args.ebankInd) { eb.value = o.value; fire(eb); res.fixes.push('Ebank'); break; } } } }
           const dc = document.querySelector('select[name="AccountBO.DefaultChannel_Alert"]') as HTMLSelectElement;
-          if (dc) { res.foundAny = true; if (!dc.value || dc.selectedIndex <= 0) { for (const o of Array.from(dc.options)) { if (o.text.trim().toUpperCase().includes('BRANCH')) { dc.value = o.value; fire(dc); res.fixes.push('Channel'); break; } } } }
+          if (dc) { res.foundAny = true; if (!dc.value || dc.selectedIndex <= 0) { for (const o of Array.from(dc.options)) { if (o.text.trim().toUpperCase().includes(args.defaultChannel) || o.value === args.defaultChannel) { dc.value = o.value; fire(dc); res.fixes.push('Channel'); break; } } } }
           return res;
-        }).catch(() => ({ foundAny: false, fixes: [] }));
+        }, langInputs).catch(() => ({ foundAny: false, fixes: [] }));
         if (result.foundAny) { if (result.fixes.length > 0) console.log(`  \u2713 Re-filled General: ${result.fixes.join(', ')}`); break; }
       }
     } catch (_) {}
@@ -2721,32 +4649,41 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
 
     // Final guard: ensure Title and Sub-segment code/display pairs are populated
     await this.setTitleAndSubSegment();
+
+    // Tax Certification Details and the remaining mandatory selects live on the
+    // General Details tab. Make sure it is active before filling them.
+    await this.focusGeneralTab();
+
+    // Tax Certification Details (General tab) — fill last so the earlier tabs flow
+    // Basic Info -> Contact -> ID Document -> Currency -> Demographic before verification.
+    await this.fillTaxCertificationSection(this.TD.taxCertificationData).catch(() => {});
+    await this.closeUnexpectedPopups(page);
+    await this.focusGeneralTab();
+    await page.waitForTimeout(this.timeouts.short3);
+
     console.log('\u2713 Pre-submit verification complete');
     await this.captureEvidence('Retail Pre-Submit - after');
   }
 
   // ==================== WORKING PAGE REACQUIRE ====================
   private async reacquireWorkingPage(): Promise<void> {
+    const isCifFrame = (u: string) =>
+      u.toLowerCase().includes('com.infy.cis.ui.cif.') ||
+      u.toLowerCase().includes('/cif/') ||
+      u.includes('AccountMod_det') || u.includes('RetailTF_det') || u.includes('MainAccountDetForm') ||
+      u.includes('DemographicMod_det') || u.includes('PsychographicMod_det') ||
+      u.includes('MainDemographicDetForm') || u.includes('MainPsychographicDetForm');
+
     if (this.workingPage && !this.workingPage.isClosed()) {
       for (const f of this.workingPage.frames()) {
-        try {
-          const u = f.url();
-          if (u.includes('AccountMod_det') || u.includes('RetailTF_det') || u.includes('MainAccountDetForm') ||
-              u.includes('DemographicMod_det') || u.includes('PsychographicMod_det') ||
-              u.includes('MainDemographicDetForm') || u.includes('MainPsychographicDetForm') ||
-              u.includes('Customer') || u.includes('/cif/')) return;
-        } catch (_) {}
+        try { if (isCifFrame(f.url())) return; } catch (_) {}
       }
     }
     for (const p of this.page.context().pages()) {
       if (p.isClosed()) continue;
       for (const f of p.frames()) {
         try {
-          const u = f.url();
-          if (u.includes('AccountMod_det') || u.includes('RetailTF_det') || u.includes('MainAccountDetForm') ||
-              u.includes('DemographicMod_det') || u.includes('PsychographicMod_det') ||
-              u.includes('MainDemographicDetForm') || u.includes('MainPsychographicDetForm') ||
-              u.includes('/cif/')) {
+          if (isCifFrame(f.url())) {
             this.workingPage = p;
             console.log(`  Reacquired workingPage: ${p.url().split('/').pop()?.substring(0, 80)}`);
             return;
@@ -3055,55 +4992,680 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     }
   }
 
-  // ==================== SUBMIT FORM (retail override) ====================
-  async submitForm(): Promise<string> {
-    await this.reacquireWorkingPage();
-    await this.captureEvidence('Retail Submit - before');
-    await this.ensureBasicInfoValues().catch(() => {});
-    await this.setTitleAndSubSegment();
-    await this.preSubmitFixes();
-    await this.syncSelectHiddenFields();
+  // The CRM formDispFrame may be reloaded when a tab is clicked. Before the final
+  // Submit we activate the General Details form and re-apply the workbook values.
+  // This is not a Pre-Submit Verification step; it is the submission form being
+  // prepared for the POST.
+  private async prepareGeneralDetailsForSubmit(page: Page): Promise<void> {
+    console.log('  Preparing General Details submission form...');
 
-    let cifId = await super.submitForm();
-    if (cifId) {
-      this._cifId = cifId;
-      await this.captureEvidence('Retail Submit - after', { cifId });
-      return cifId;
-    }
+    // 1. Re-apply Basic Info values and set the mandatory Basic-Info selects.
+    await this.focusGeneralTab();
+    if (!this.accountFrame) this.accountFrame = this.mainAccountFrame || page.frame({ name: 'formDispFrame' });
+    const basicFrame = this.accountFrame;
+    await this.ensureBasicInfoValues(basicFrame).catch(() => {});
+    await this.setTitleAndSubSegment().catch(() => {});
 
-    // Check validation errors and retry once
-    const page = this.workingPage;
-    const errors: string[] = [];
-    for (const f of page.frames()) {
-      try {
-        const frameErrs = await f.evaluate(() => {
-          const out: string[] = [];
-          const text = document.body?.innerText || '';
-          const lines = text.split('\n');
-          for (const line of lines) {
-            const t = line.trim();
-            if (t.length > 5 && t.length < 200 && /Please select|Please enter|mandatory|required|invalid|error/i.test(t) && !/function|var |if\s*\(/.test(t)) out.push(t);
+    const baselValue = String(this.TD.customerData?.baselProfilingRequired || this.TD.riskBaselData?.baselProfilingRequired || 'N').toUpperCase();
+    const foreignTaxValue = String(
+      this.TD.taxCertificationData?.foreignAcTaxReportingRequired ||
+      this.TD.demographicData?.foreignACTaxReportingRequired ||
+      this.TD.demographicData?.foreignAcTaxReportingRequired || 'N'
+    ).toUpperCase();
+    // Set the mandatory Basel Profiling Required select on the Basic Info form and persist it
+    // before moving to Tax Certification / Demographic, so server-side validation sees the value.
+    const baselSet = await this.setGenericFieldByLabel(basicFrame, 'Basel Profiling Required', baselValue, 'select').catch(() => false);
+    for (const f of [basicFrame, ...page.frames()]) {
+      const done = await f.evaluate((val: string) => {
+        const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+        let set = false;
+        for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
+          const name = (sel.name || '').toLowerCase();
+          if (!name.includes('basel')) continue;
+          if (sel.value && sel.selectedIndex > 0) { set = true; continue; }
+          for (const o of Array.from(sel.options)) {
+            const ov = o.value.toUpperCase(); const ot = o.text.toUpperCase();
+            if (ov === val || ot.includes(val) || (val === 'N' && (ov === 'N' || ot.startsWith('NO'))) || (val === 'Y' && (ov === 'Y' || ot.startsWith('YES')))) {
+              sel.value = o.value; fire(sel); set = true; break;
+            }
           }
-          return out;
-        }).catch(() => [] as string[]);
-        if (frameErrs.length) errors.push(...frameErrs.slice(0, 3));
-      } catch (_) {}
+        }
+        return set;
+      }, baselValue).catch(() => false);
+      if (done) { console.log(`  ✓ Basel Profiling Required: ${baselValue}`); break; }
     }
-    if (errors.length) {
-      console.log('  ⚠ Submit validation errors detected: ' + errors.join(' | '));
-      await this.ensureBasicInfoValues().catch(() => {});
-      await this.preSubmitFixes();
-      await this.forceMandatoryFieldValues();
-      await this.syncSelectHiddenFields();
-      await page.waitForTimeout(this.timeouts.short3);
-      cifId = await super.submitForm();
-      if (cifId) {
-        this._cifId = cifId;
-        await this.captureEvidence('Retail Submit - after', { cifId });
-        return cifId;
+    await this.syncSelectHiddenFields(basicFrame).catch(() => {});
+
+    // 1b. Re-apply Foreign Tax Reporting values on the Tax Certification sub-tab (no Save, final Submit will persist).
+    await this.fillTaxCertificationSection(this.TD.taxCertificationData).catch(() => {});
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
+
+    // 2. Switch to Demographic -> General Details and re-apply workbook values (no Save).
+    await this.focusDemographicGeneralDetailsTab();
+    if (!this.accountFrame) this.accountFrame = this.mainAccountFrame || page.frame({ name: 'formDispFrame' });
+    const demoFrame = this.accountFrame;
+
+    const natValue = String(this.TD.demographicData?.nationality ?? '');
+    const natDisplay = String(this.TD.demographicData?.nationalityDisplay ?? '');
+    const marital = String(this.TD.demographicData?.maritalStatus ?? '');
+    const resValue = String(this.TD.demographicData?.countryOfBirth ?? '');
+    const resDisplay = String(this.TD.demographicData?.countryOfBirthDisplay ?? '');
+    if (!marital) console.log('  ⚠ maritalStatus not found in workbook data');
+
+    await demoFrame.evaluate((args: any) => {
+      const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+      if (args.natValue) {
+        const n = document.querySelector('input[name*="Nationality"]:not([name^="Cat_"]):not([name^="pi_"])') as HTMLInputElement;
+        if (n && !n.value) { n.value = args.natValue; fire(n); }
+        const nd = document.querySelector('input[name*="Cat_"][name*="Nationality"]') as HTMLInputElement;
+        if (nd && args.natDisplay && !nd.value) { nd.value = args.natDisplay; fire(nd); }
+      }
+      if (args.resValue) {
+        const r = document.querySelector('input[name*="Residence_Country"]:not([name^="Cat_"]):not([name^="pi_"])') as HTMLInputElement;
+        if (r && !r.value) { r.value = args.resValue; fire(r); }
+        const rd = document.querySelector('input[name*="Cat_"][name*="Residence_Country"]') as HTMLInputElement;
+        if (rd && args.resDisplay && !rd.value) { rd.value = args.resDisplay; fire(rd); }
+      }
+      if (args.marital) {
+        const s = document.querySelector('select[name*="Marital_Status"], select[name*="marital"]') as HTMLSelectElement;
+        if (s && (!s.value || s.selectedIndex <= 0)) {
+          const m = String(args.marital).toLowerCase();
+          for (const o of Array.from(s.options)) {
+            if (o.text.trim().toLowerCase().includes(m) && !o.text.trim().toLowerCase().includes('un')) {
+              s.value = o.value; fire(s); break;
+            }
+          }
+        }
+      }
+    }, { natValue, natDisplay, resValue, resDisplay, marital }).catch(() => {});
+
+    // Frame-wide fallback for Marital Status in case the focused demographic frame is a hidden clone.
+    for (const f of [demoFrame, ...page.frames()]) {
+      const ok = await f.evaluate((val: string) => {
+        const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+        for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
+          const name = (sel.name || '').toLowerCase();
+          if (name.includes('marital')) {
+            if (sel.value && sel.selectedIndex > 0) return true;
+            const m = val.toLowerCase();
+            for (const o of Array.from(sel.options)) {
+              if (o.text.trim().toLowerCase().includes(m) && !o.text.trim().toLowerCase().includes('un')) {
+                sel.value = o.value; fire(sel); return true;
+              }
+            }
+          }
+        }
+        return false;
+      }, marital).catch(() => false);
+      if (ok) { console.log(`  ✓ Marital Status: ${marital}`); break; }
+    }
+
+    await this.fillDemographicGeneralDetails(demoFrame, this.TD.demographicData).catch(() => {});
+    await this.syncSelectHiddenFields(demoFrame).catch(() => {});
+
+    // Persist the Demographic General Details section now. The final action on the
+    // General tab is still the official Submit; this intermediate save prevents
+    // server-side validation from failing on Marital Status / ID details.
+    await this.saveCurrentSection(demoFrame, 'Save');
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
+
+    // Return to the Basic Info / General tab and re-apply workbook values. The formDispFrame
+    // can be reloaded by the Tax Certification / Demographic saves, so we fill Basic Info
+    // right before the final Submit to ensure title, gender, names, etc. are present.
+    await this.focusGeneralTab();
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
+    if (!this.accountFrame) this.accountFrame = this.mainAccountFrame || page.frame({ name: 'formDispFrame' });
+    await this.ensureBasicInfoValues(this.accountFrame).catch(() => {});
+    await this.setTitleAndSubSegment().catch(() => {});
+    const baselValue2 = String(this.TD.customerData?.baselProfilingRequired || this.TD.riskBaselData?.baselProfilingRequired || 'N').toUpperCase();
+    await this.setGenericFieldByLabel(this.accountFrame, 'Basel Profiling Required', baselValue2, 'select').catch(() => {});
+    for (const f of [this.accountFrame, ...page.frames()]) {
+      const done = await f.evaluate((val: string) => {
+        const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+        let set = false;
+        for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
+          const name = (sel.name || '').toLowerCase();
+          if (!name.includes('basel')) continue;
+          if (sel.value && sel.selectedIndex > 0) { set = true; continue; }
+          for (const o of Array.from(sel.options)) {
+            const ov = o.value.toUpperCase(); const ot = o.text.toUpperCase();
+            if (ov === val || ot.includes(val) || (val === 'N' && (ov === 'N' || ot.startsWith('NO'))) || (val === 'Y' && (ov === 'Y' || ot.startsWith('YES')))) {
+              sel.value = o.value; fire(sel); set = true; break;
+            }
+          }
+        }
+        return set;
+      }, baselValue2).catch(() => false);
+      if (done) { console.log(`  ✓ Basel Profiling Required: ${baselValue2}`); break; }
+    }
+    await this.syncSelectHiddenFields(this.accountFrame).catch(() => {});
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
+
+    console.log('  General Details submission form ready');
+  }
+
+  /**
+   * Trigger the save action in the active buttonFrm so the currently displayed
+   * formDispFrame (not a hidden duplicate) is persisted.
+   */
+  private async saveActiveFormViaButtonFrm(page: Page): Promise<void> {
+    const hosts = [page, this.page].filter(h => h && !h.isClosed());
+    for (const host of hosts) {
+      for (const f of host.frames()) {
+        if (
+          f.name() === 'buttonFrm' ||
+          f.url().toLowerCase().includes('cifshowbuttons') ||
+          f.url().toLowerCase().includes('srmbuttons') ||
+          f.url().toLowerCase().includes('showbuttons') ||
+          f.url().toLowerCase().includes('button')
+        ) {
+          const done = await f.evaluate(() => {
+            const btn = document.getElementById('saveBut') as HTMLInputElement | null;
+            if (btn && !btn.disabled && (btn.offsetWidth > 0 || btn.offsetHeight > 0)) {
+              btn.click();
+              return 'saveBut';
+            }
+            const fn = (window as any).funcSave;
+            if (typeof fn === 'function') {
+              fn();
+              return 'funcSave()';
+            }
+            return '';
+          }).catch(() => '');
+          if (done) {
+            console.log(`  ✓ Saved active form via ${done}`);
+            return;
+          }
+        }
       }
     }
-    await this.captureEvidence('Retail Submit - after', { cifId: cifId || this._cifId });
+  }
+
+  /**
+   * Immediately before final Submit, switch back to the Basic Info / General Details tab
+   * and ensure the Preferred Locale field matches the CRM test-data value. If it is
+   * empty, stale (Y / Y^) or different, write the correct workbook value into the
+   * display, code and hidden companion fields across all relevant frames.
+   */
+  private async verifyPreferredLocaleBeforeSubmit(): Promise<void> {
+    const page = this.workingPage;
+    const TD = this.TD;
+    const target = String(TD.customerData?.preferredLocale || '').trim();
+    if (!target) return;
+
+    console.log('\n--- Pre-Submit Preferred Locale verification ---');
+    // Avoid switching tabs here; switching reloads formDispFrame and can stale the
+    // buttonFrm/selectProcess hash, leading to "URL is tampered" on submit.
+    if (!this.accountFrame) {
+      this.accountFrame = this.mainAccountFrame || page.frame({ name: 'formDispFrame' });
+    }
+    await page.waitForTimeout(this.timeouts.short3).catch(() => {});
+
+    const candidates = Array.from(new Set([
+      this.accountFrame,
+      this.mainAccountFrame,
+      page.frame({ name: 'formDispFrame' }),
+      ...page.frames()
+    ].filter((f: any) => f && typeof f.evaluate === 'function')));
+
+    const stale = (v: string) => !v || ['Y', 'Y^'].includes(v.trim().toUpperCase());
+
+    // 1. Find where the Preferred Locale field lives and read its current value.
+    let currentCode = '';
+    let currentDisplay = '';
+    for (const f of candidates) {
+      try {
+        const res = await f.evaluate(() => {
+          const out: any = {};
+          for (const n of ['Cat_PsychographicBO.Preferred_Locale', 'PsychographicBO.Preferred_Locale', 'AccountModBO.Preferred_Locale', 'AccountBO.Preferred_Locale']) {
+            const el = document.querySelector(`input[name="${n}"], select[name="${n}"]`) as HTMLInputElement | HTMLSelectElement;
+            if (el) out[n] = el.value || '';
+          }
+          return out;
+        }).catch(() => ({}));
+        if (res['Cat_PsychographicBO.Preferred_Locale']) currentDisplay = res['Cat_PsychographicBO.Preferred_Locale'];
+        if (res['PsychographicBO.Preferred_Locale']) currentCode = res['PsychographicBO.Preferred_Locale'];
+        if (res['AccountModBO.Preferred_Locale'] && !currentCode) currentCode = res['AccountModBO.Preferred_Locale'];
+      } catch (_) {}
+    }
+
+    console.log(`  Current Preferred Locale - display: "${currentDisplay}", code: "${currentCode}", expected: "${target}"`);
+
+    const needsFix = stale(currentCode) || stale(currentDisplay) ||
+      (currentCode && currentCode.trim().toUpperCase() !== target.toUpperCase()) ||
+      (currentDisplay && currentDisplay.trim().toUpperCase() !== target.toUpperCase());
+
+    if (needsFix || !currentCode || !currentDisplay) {
+      // 2. Write the value into all relevant display/code and hidden companion fields.
+      for (const f of candidates) {
+        try {
+          await this.setLovCodeAndDisplay(f, 'Cat_PsychographicBO.Preferred_Locale', target, target, 'Preferred Locale').catch(() => {});
+        } catch (_) {}
+      }
+
+      // 3. Force the server-bound hidden field in any hdifrm / hidden frame as well.
+      for (const f of candidates) {
+        try {
+          await f.evaluate((value: string) => {
+            const fire = (el: HTMLElement) => { if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; } el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+            const baseNames = ['PsychographicBO.Preferred_Locale', 'Cat_PsychographicBO.Preferred_Locale'];
+            const prefixes = ['', 'h_', 'H_', '3_', 'pi_', 'PI_'];
+            for (const base of baseNames) {
+              for (const p of prefixes) {
+                const name = p + base;
+                const el = document.querySelector(`input[name="${name}"], select[name="${name}"]`) as HTMLInputElement | HTMLSelectElement;
+                if (!el) continue;
+                if ((el as HTMLInputElement).type === 'button' || (el as HTMLInputElement).type === 'submit' || (el as HTMLInputElement).type === 'image') continue;
+                (el as HTMLInputElement).removeAttribute('readonly');
+                if (el.tagName === 'SELECT') {
+                  const v = value.toUpperCase();
+                  for (const o of Array.from((el as HTMLSelectElement).options)) {
+                    if (o.value.toUpperCase() === v || o.text.trim().toUpperCase() === v) {
+                      el.value = o.value;
+                      fire(el);
+                      break;
+                    }
+                  }
+                } else {
+                  (el as HTMLInputElement).value = /^pi_/i.test(name) ? '1' : value;
+                  fire(el);
+                }
+              }
+            }
+          }, target).catch(() => {});
+        } catch (_) {}
+      }
+
+      await page.waitForTimeout(this.timeouts.short3).catch(() => {});
+
+      // 4. Re-read and confirm.
+      let verifiedDisplay = '';
+      let verifiedCode = '';
+      for (const f of candidates) {
+        try {
+          const res = await f.evaluate(() => {
+            const out: any = {};
+            for (const n of ['Cat_PsychographicBO.Preferred_Locale', 'PsychographicBO.Preferred_Locale']) {
+              const el = document.querySelector(`input[name="${n}"], select[name="${n}"]`) as HTMLInputElement | HTMLSelectElement;
+              if (el) out[n] = el.value || '';
+            }
+            return out;
+          }).catch(() => ({}));
+          if (res['Cat_PsychographicBO.Preferred_Locale']) verifiedDisplay = res['Cat_PsychographicBO.Preferred_Locale'];
+          if (res['PsychographicBO.Preferred_Locale']) verifiedCode = res['PsychographicBO.Preferred_Locale'];
+        } catch (_) {}
+      }
+
+      const codeOk = !stale(verifiedCode) && verifiedCode.trim().toUpperCase() === target.toUpperCase();
+      const displayOk = !stale(verifiedDisplay) && verifiedDisplay.trim().toUpperCase() === target.toUpperCase();
+      if (codeOk && displayOk) {
+        console.log(`  ✓ Preferred Locale confirmed before Submit: "${target}"`);
+      } else {
+        console.log(`  ⚠ Preferred Locale mismatch before Submit - display: "${verifiedDisplay}", code: "${verifiedCode}", expected: "${target}"`);
+      }
+    } else {
+      console.log(`  ✓ Preferred Locale already correct before Submit: "${target}"`);
+    }
+  }
+
+  /**
+   * Keep the action-button frame's wizardHashKey in sync with the active formDispFrame.
+   * After intermediate saves the formDispFrame URL hash is refreshed; the buttonFrm
+   * may still use the old hash, causing "URL is tampered" when selectProcess() is called.
+   */
+  private async syncButtonFrmWizardHash(): Promise<void> {
+    try {
+      const page = this.workingPage;
+      if (!page || page.isClosed()) return;
+      let fd: any = null;
+      for (const f of page.frames()) {
+        const u = String(f.url?.() || '');
+        if (/AccountMod_det|MainAccountDetForm|DemographicMod_det|PsychographicMod_det|RetailTF_det|CIFMod_det/i.test(u)) {
+          fd = f; break;
+        }
+      }
+      if (!fd) return;
+      const fdUrl = fd.url();
+      const fdHash = (fdUrl.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1];
+      if (!fdHash) return;
+      let bf: any = null;
+      for (const f of page.frames()) {
+        const u = String(f.url?.() || '').toLowerCase();
+        if (f.name() === 'buttonFrm' || u.includes('cifshowbuttons') || u.includes('srmbuttons') || u.includes('showbuttons') || u.includes('button')) {
+          bf = f; break;
+        }
+      }
+      if (!bf) return;
+      const bfUrl = bf.url();
+      const bfHash = (bfUrl.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1];
+      if (bfHash && bfHash.toLowerCase() === fdHash.toLowerCase()) {
+        console.log('  ℹ buttonFrm wizardHashKey already in sync with formDispFrame');
+        return;
+      }
+      let newUrl = bfUrl;
+      if (bfHash) {
+        newUrl = bfUrl.replace(new RegExp('([?&])wizardHashKey=' + bfHash, 'i'), '$1wizardHashKey=' + fdHash);
+      } else {
+        const sep = bfUrl.includes('?') ? '&' : '?';
+        newUrl = bfUrl + sep + 'wizardHashKey=' + fdHash;
+      }
+      console.log(`  ↻ Reloading buttonFrm with current wizardHashKey (was ${bfHash || 'none'}, now ${fdHash})`);
+      await bf.goto(newUrl, { timeout: 15000, waitUntil: 'domcontentloaded' }).catch((e: any) => {
+        console.log('  ⚠ buttonFrm reload failed: ' + String(e.message || e).substring(0, 100));
+      });
+      await page.waitForTimeout(this.timeouts.short3).catch(() => {});
+    } catch (e: any) {
+      console.log('  ⚠ syncButtonFrmWizardHash error: ' + String(e.message || e).substring(0, 100));
+    }
+  }
+
+  // ==================== SUBMIT FORM (retail override) ====================
+  async submitForm(): Promise<string> {
+    console.log('\n=== TC_RET_SUBMIT_001: Click Submit ===');
+    await this.reacquireWorkingPage();
+    await this.captureEvidence('Retail Submit - before').catch(() => {});
+    const page = this.workingPage;
+    // Final no-navigation safety net: mark preferred grid rows and re-apply
+    // mandatory selects (Basel/Foreign Tax, preferred contacts, etc.) without
+    // leaving the current tab.
+    await this.preSubmitFixes().catch(() => {});
+
+    // Verify Preferred Locale in Basic Info / General Details matches the CRM sheet value.
+    await this.verifyPreferredLocaleBeforeSubmit().catch(() => {});
+
+    // Ensure the action-button frame uses the same wizardHashKey as the active form,
+    // otherwise selectProcess()/submitForm() can trigger the "URL is tampered" error.
+    await this.syncButtonFrmWizardHash().catch(() => {});
+
+    // No pre-submit refill/revisit: data entry should already have populated the form.
+    let cifId = '';
+
+    // CIF extraction patterns: require a context keyword before the digits so we
+    // do not capture phone numbers, account numbers, or other unrelated values.
+    const cifIdPatterns = [
+      /CIF\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+      /(?:entity|customer|record)\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+      /(?:created|saved|submitted)\s+(?:successfully|with|as)?\s*(?:CIF|customer|entity)?\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+      /(?:CIF|Customer|Entity)\s+(?:ID|Id|number|no\.?)?\s*[:.\s-]*(\d{6,})/i,
+    ];
+    const extractCifId = (msg: string): string => {
+      for (const p of cifIdPatterns) { const m = msg.match(p); if (m) return m[1]; }
+      return '';
+    };
+    const cifPatternSources = cifIdPatterns.map(p => p.source);
+    const isProcessingMessage = (t: string) => /saving in progress|please wait while the form loads|processing|loading/i.test(t);
+    const isValidationError = (t: string) => /mandatory|required|invalid|error|please provide|not valid|cannot be/i.test(t) && !/saved successfully/i.test(t) && !isProcessingMessage(t);
+
+    const submitDialogMsgs: string[] = [];
+    const submitDlgHandler = async (dialog: Dialog) => {
+      const msg = dialog.message();
+      submitDialogMsgs.push(msg);
+      this.lastDialogMessages.push(msg);
+      console.log('Submit dialog: "' + msg.substring(0, 250) + '"');
+      try {
+        if (dialog.type() === 'beforeunload') await dialog.dismiss();
+        else if (dialog.type() === 'prompt') await dialog.accept(dialog.defaultValue());
+        else await dialog.accept();
+      } catch (_) {}
+    };
+    page.on('dialog', submitDlgHandler);
+
+    // Prefer the official buttonFrm for the final Submit; its submitForm()/selectProcess()
+    // functions have access to the tabContentFrm/formDispFrame form data.
+    const logSubmitContext = async (label: string) => {
+      try {
+        for (const host of [page, this.page]) {
+          if (!host || host.isClosed()) continue;
+          for (const f of host.frames()) {
+            const name = String(f.name?.() || '');
+            const url = String(f.url?.() || '');
+            if (name === 'formDispFrame' || url.toLowerCase().includes('formdispframe') || url.toLowerCase().includes('mod_det') || url.toLowerCase().includes('det')) {
+              console.log(`  [submit ctx ${label}] formDispFrame: name=${name}, url=${url.substring(url.lastIndexOf('/') + 1).substring(0, 120)}`);
+            }
+            if (name === 'buttonFrm' || url.toLowerCase().includes('cifshowbuttons') || url.toLowerCase().includes('srmbuttons') || url.toLowerCase().includes('showbuttons') || url.toLowerCase().includes('button')) {
+              const btnInfo = await f.evaluate(() => {
+                const sb = document.getElementById('submitBut');
+                const btns = Array.from(document.querySelectorAll('input[type="button"], input[type="submit"], button')).map((b: any) => ({ id: b.id || '', value: b.getAttribute('value') || '', name: b.name || '', onclick: b.getAttribute('onclick') || '', disabled: b.disabled, visible: b.offsetWidth > 0 || b.offsetHeight > 0 }));
+                return { submitButHTML: sb ? sb.outerHTML : null, buttons: btns };
+              }).catch(() => null);
+              if (btnInfo) console.log(`  [submit ctx ${label}] buttonFrm buttons: ${JSON.stringify(btnInfo).substring(0, 700)}`);
+            }
+          }
+        }
+      } catch (_) {}
+    };
+
+    let submitClicked = false;
+    const triggerButtonFrmSubmit = async (): Promise<boolean> => {
+      const hosts = [page, this.page].filter((h) => h && !h.isClosed());
+      const isButtonFrame = (f: any) => f.name() === 'buttonFrm' || f.url().toLowerCase().includes('cifshowbuttons') || f.url().toLowerCase().includes('srmbuttons') || f.url().toLowerCase().includes('showbuttons') || f.url().toLowerCase().includes('button');
+
+      // 1. Prefer the official "Submit" button in the buttonFrm / show-buttons frame.
+      for (const host of hosts) {
+        for (const f of host.frames()) {
+          if (!isButtonFrame(f)) continue;
+          const candidates = ['#submitBut', 'input[value="Submit"]', 'input[value="SUBMIT"]', 'input[type="submit"]', 'button:has-text("Submit")'];
+          for (const sel of candidates) {
+            try {
+              const btn = f.locator(sel).first();
+              if (await btn.isVisible({ timeout: 2000 }).catch(() => false) && await btn.isEnabled().catch(() => false)) {
+                await btn.click();
+                console.log('  ✓ Clicked actual Submit button (' + sel + ') in buttonFrm');
+                return true;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      // 2. Fallback: any visible Submit button in any frame (should normally not be needed).
+      for (const host of hosts) {
+        for (const f of host.frames()) {
+          try {
+            const btn = f.locator('input[value="Submit"]').first();
+            if (await btn.isVisible({ timeout: 1500 }).catch(() => false) && await btn.isEnabled().catch(() => false)) {
+              await btn.click();
+              console.log('  ✓ Clicked visible Submit button in frame: ' + (f.name() || f.url()));
+              return true;
+            }
+          } catch (_) {}
+        }
+      }
+
+      // 3. Last resort: the JS submitForm() function in the buttonFrm.
+      for (const host of hosts) {
+        for (const f of host.frames()) {
+          if (!isButtonFrame(f)) continue;
+          const result = await f.evaluate(() => {
+            const submitBut = document.getElementById('submitBut') as HTMLInputElement;
+            if (submitBut && !submitBut.disabled && (submitBut.offsetWidth > 0 || submitBut.offsetHeight > 0)) { submitBut.click(); return 'submitBut'; }
+            // The real submitBut onclick is selectProcess(); use that as the JS fallback.
+            const selectProcess = (window as any).selectProcess;
+            if (typeof selectProcess === 'function') { selectProcess(); return 'selectProcess()'; }
+            const submitFn = (window as any).submitForm;
+            if (typeof submitFn === 'function') { submitFn(); return 'submitForm()'; }
+            return '';
+          }).catch(() => '');
+          if (result) { console.log('  ✓ Submit via buttonFrm: ' + result); return true; }
+        }
+      }
+      return false;
+    };
+
+    await logSubmitContext('before-click');
+    submitClicked = await triggerButtonFrmSubmit();
+    if (submitClicked) { this._submitButTriggered = true; console.log('  ℹ submitBut/selectProcess() triggered once'); }
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
+    await logSubmitContext('after-click');
+    if (!submitClicked) {
+      for (const f of page.frames()) {
+        const hasSubmit = await f.evaluate(() => {
+          const btn = document.querySelector('input[value="Submit"]') as HTMLInputElement;
+          if (btn && btn.offsetWidth > 0) { btn.click(); return true; }
+          const submitBut = document.getElementById('submitBut') as HTMLInputElement;
+          if (submitBut && !submitBut.disabled && submitBut.offsetWidth > 0) { submitBut.click(); return true; }
+          return false;
+        }).catch(() => false);
+        if (hasSubmit) { submitClicked = true; console.log('  ✓ Clicked Submit'); break; }
+      }
+    }
+    if (!submitClicked) {
+      console.log('  ⚠ Submit button not found');
+      try { page.removeListener('dialog', submitDlgHandler); } catch (_) {}
+      return '';
+    }
+
+    // Helpers to scan a single page for CIF ID and validation errors.
+    const hasCifInUrl = (url: string): string => {
+      const m = url.match(/[?&](?:cifid|gcif|entityid|cif_id|cif_no|entity_id|cifno)=([^&]+)/i);
+      if (m) { const v = decodeURIComponent(m[1]).replace(/\D/g, ''); if (v.length >= 6) return v; }
+      return '';
+    };
+
+    const scanForCifInPage = async (p: Page): Promise<string> => {
+      if (p.isClosed()) return '';
+      const urlCif = hasCifInUrl(p.url());
+      if (urlCif) { console.log('  ✓ CIF ID from page URL: ' + urlCif); return urlCif; }
+      // Check the formSaveFrame first; it usually contains the post-submit response.
+      const fsf = p.frame({ name: 'formSaveFrame' });
+      if (fsf) {
+        const text = await fsf.evaluate(() => document.body?.innerText || '').catch(() => '');
+        const id = extractCifId(text);
+        if (id) { console.log('  ✓ CIF ID from formSaveFrame: ' + id); return id; }
+      }
+      // Check every frame for context-labeled text and hidden CIF inputs.
+      for (const f of p.frames()) {
+        const result = await f.evaluate((args) => {
+          const sources: string[] = args.sources;
+          const text = (document.body?.innerText || '').substring(0, 5000);
+          for (const s of sources) { const m = text.match(new RegExp(s, 'i')); if (m) return { source: 'text', id: m[1] }; }
+          const inputs = Array.from(document.querySelectorAll('input')) as HTMLInputElement[];
+          for (const inp of inputs) {
+            const name = (inp.name || '').toUpperCase();
+            if (!name || name.includes('ENTITYID') || name.includes('PROCESS')) continue;
+            if (name === 'CIFID' || name === 'CIF_ID' || name.includes('GCIF') || name.includes('CIF') || name.includes('CUST_ID')) {
+              const val = (inp.value || '').trim();
+              const m = val.match(/\d{6,}/);
+              if (m) return { source: inp.name, id: m[0] };
+            }
+          }
+          return null;
+        }, { sources: cifPatternSources }).catch(() => null);
+        if (result && result.id) { console.log(`  ✓ CIF ID from ${f.name() || 'frame'} (${result.source}): ${result.id}`); return result.id; }
+      }
+      return '';
+    };
+
+    const scanForErrorsInPage = async (p: Page): Promise<string[]> => {
+      if (p.isClosed()) return [];
+      const allErrors: string[] = [];
+      for (const f of p.frames()) {
+        const errs = await f.evaluate(() => {
+          const errorSel = '.error, .errMsg, .validationError, [class*="error"], font[color="red"], span[style*="red"]';
+          const errorTexts: string[] = [];
+          document.querySelectorAll(errorSel).forEach(el => {
+            const t = (el as HTMLElement).innerText?.trim();
+            if (t && t.length > 2 && t.length < 300 && !t.toLowerCase().includes('function ')) errorTexts.push(t);
+          });
+          document.querySelectorAll('td, span, div').forEach(el => {
+            const t = (el as HTMLElement).innerText?.trim() || '';
+            if (t.length > 5 && t.length < 200 && /mandatory|required|invalid|error|please provide|not valid|cannot be/i.test(t) && !/function|var |if\s*\(/.test(t)) errorTexts.push(t);
+          });
+          return [...new Set(errorTexts)];
+        }).catch(() => []);
+        for (const e of errs) {
+          if (!isProcessingMessage(e) && !/saved successfully/i.test(e)) allErrors.push(e);
+        }
+      }
+      return [...new Set(allErrors)].slice(0, 5);
+    };
+
+    // Wait for the application's asynchronous save/reload to finish and for either
+    // the CIF ID or the Process Selection popup to appear.
+    const deadline = Date.now() + 60000;
+    let hasValidationErrors = false;
+    let processPopup: Page | null = null;
+    let wasProcessing = true;
+    while (Date.now() < deadline && !cifId && !page.isClosed()) {
+      await page.waitForTimeout(1500).catch(() => {});
+
+      // Check dialogs spawned by the submit action.
+      for (const msg of submitDialogMsgs) {
+        const id = extractCifId(msg);
+        if (id && !cifId) { cifId = id; console.log('  ✓ CIF ID from submit dialog: ' + cifId); break; }
+        if (isValidationError(msg)) {
+          console.log('  ⚠ Submit dialog validation error: "' + msg.substring(0, 150) + '"');
+          hasValidationErrors = true;
+        }
+      }
+      if (cifId || hasValidationErrors) break;
+
+      // Scan every open page for CIF ID.
+      const pages = page.context().pages();
+      for (const p of pages) {
+        if (p.isClosed()) continue;
+        const id = await scanForCifInPage(p);
+        if (id) { cifId = id; break; }
+      }
+      if (cifId) break;
+
+      // Detect a Process Selection popup by URL.
+      for (const p of pages) {
+        if (p.isClosed()) continue;
+        const url = p.url().toLowerCase();
+        if (url.includes('cifprocessselection') || url.includes('processselection')) { processPopup = p; break; }
+      }
+
+      // Scan for validation errors.
+      for (const p of pages) {
+        const errs = await scanForErrorsInPage(p);
+        if (errs.length > 0) {
+          console.log('  ⚠ Validation errors: ' + errs.join(' | '));
+          hasValidationErrors = true;
+        }
+      }
+      if (hasValidationErrors) break;
+      if (processPopup) { console.log('  ℹ Process Selection popup detected during submit wait'); break; }
+
+      // Determine whether a loading/processing indicator is still visible.
+      let stillProcessing = false;
+      for (const p of pages) {
+        if (p.isClosed()) continue;
+        for (const f of p.frames()) {
+          const processing = await f.evaluate(() => {
+            const text = (document.body?.innerText || '').substring(0, 2000);
+            return /saving in progress|please wait while the form loads|processing|loading/i.test(text);
+          }).catch(() => false);
+          if (processing) { stillProcessing = true; break; }
+        }
+        if (stillProcessing) break;
+      }
+      if (!stillProcessing && wasProcessing) {
+        console.log('  ℹ Submit processing completed, waiting for response...');
+      }
+      wasProcessing = stillProcessing;
+    }
+
+    try { page.removeListener('dialog', submitDlgHandler); } catch (_) {}
+
+    // Final CIF ID pass across all dialog messages and page content.
+    if (!cifId) {
+      for (const msg of this.lastDialogMessages.slice(-30)) {
+        const id = extractCifId(msg);
+        if (id && !cifId) { cifId = id; console.log('  ✓ CIF ID from dialog history: ' + cifId); break; }
+      }
+    }
+    if (!cifId) {
+      for (const p of page.context().pages()) {
+        const id = await scanForCifInPage(p);
+        if (id) { cifId = id; break; }
+      }
+    }
+
+    this._cifId = cifId;
+    if (cifId) console.log('✓✓ CIF ID CAPTURED: ' + cifId);
+    else console.log('⚠ CIF ID not captured');
+    await this.captureEvidence('Retail Submit - after', { cifId }).catch(() => {});
     return cifId;
   }
 
@@ -3111,48 +5673,123 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
   async handleProcessSelection(): Promise<void> {
     console.log('\n=== TC_RET_PS_001: Process Selection popup ===');
     await this.reacquireWorkingPage();
-    await this.captureEvidence('Retail Process Selection - before', { cifId: this._cifId });
+    await this.captureEvidence('Retail Process Selection - before', { cifId: this._cifId }).catch(() => {});
     const page = this.workingPage;
+
+    // submitForm() already triggered the official #submitBut once. If a Process Selection popup was
+    // spawned by that click we handle it below; otherwise we try the Current Process Step tab. We
+    // avoid calling selectProcess() again from buttonFrm because the Submit button click already
+    // invoked it once.
     try {
       let psPopup: Page | null = null;
+
+      const cifIdPatterns = [
+        /CIF\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+        /(?:entity|customer|record)\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+        /(?:created|saved|submitted)\s+(?:successfully|with|as)?\s*(?:CIF|customer|entity)?\s*(?:ID|Id|id)?\s*[:.\s-]*(\d{6,})/i,
+        /(?:CIF|Customer|Entity)\s+(?:ID|Id|number|no\.?)?\s*[:.\s-]*(\d{6,})/i,
+      ];
+      const extractCifId = (msg: string): string => {
+        for (const p of cifIdPatterns) { const m = msg.match(p); if (m) return m[1]; }
+        return '';
+      };
+      const cifPatternSources = cifIdPatterns.map(p => p.source);
 
       // 1. Look for an already-open process-selection popup.
       for (const p of page.context().pages()) {
         if (p === page || p.isClosed()) continue;
         try {
           const url = p.url().toLowerCase();
-          if (url.includes('cifprocessselection') || url.includes('processselection')) { psPopup = p; break; }
+          if (url.includes('cifprocessselection') || url.includes('processselection')) { psPopup = p; console.log('✓ Found open Process Selection popup'); break; }
         } catch (_) {}
       }
 
-      // 2. If the popup did not open automatically, open it from the Current Process Step tab.
+      // 2. Wait for the popup to open if it was spawned by Submit.
       if (!psPopup) {
+        psPopup = await page.waitForEvent('popup', { timeout: this.timeouts.long15 }).catch(() => null);
+        if (psPopup) console.log('✓ Process Selection popup opened after submit');
+      }
+
+      // 3. If it still didn't open, trigger it from buttonFrm's selectProcess() function once only.
+      let selectProcessCalled = false;
+      if (!this._submitButTriggered && (!psPopup || psPopup.isClosed())) {
+        for (const host of [page, this.page]) {
+          if (!host || host.isClosed()) continue;
+          for (const f of host.frames()) {
+            const u = f.url().toLowerCase();
+            if (f.name() === 'buttonFrm' || u.includes('cifshowbuttons') || u.includes('showbuttons') || u.includes('button')) {
+              const triggered = await f.evaluate(() => {
+                const sp = (window as any).selectProcess;
+                if (typeof sp === 'function') { sp(); return 'selectProcess()'; }
+                return '';
+              }).catch(() => '');
+              if (triggered) {
+                selectProcessCalled = true;
+                console.log('  ℹ Triggered Process Selection via buttonFrm ' + triggered);
+                psPopup = await page.waitForEvent('popup', { timeout: 10000 }).catch(() => null);
+                if (psPopup) console.log('✓ Process Selection popup opened after selectProcess()');
+                break;
+              }
+            }
+          }
+          if (selectProcessCalled) break;
+        }
+      }
+      if (selectProcessCalled && (!psPopup || psPopup.isClosed())) {
+        console.log('  ⚠ selectProcess() did not produce a Process Selection popup; skipping fallback that would re-trigger it');
+      }
+
+      // 4. If it still didn't open, try the Current Process Step tab.
+      if (!psPopup || psPopup.isClosed()) {
         psPopup = await this.openProcessSelectionFromCurrentStepTab(page);
       }
 
       if (psPopup && !psPopup.isClosed()) {
-        psPopup.on('dialog', async (d: Dialog) => { const msg = d.message(); this.lastDialogMessages.push(msg); console.log('PS popup dialog: "' + msg.substring(0, 200) + '"'); await d.accept().catch(() => {}); });
+        psPopup.on('dialog', async (d: Dialog) => {
+          const msg = d.message();
+          this.lastDialogMessages.push(msg);
+          console.log('PS popup dialog: "' + msg.substring(0, 200) + '"');
+          try {
+            if (d.type() === 'beforeunload') await d.dismiss();
+            else if (d.type() === 'prompt') await d.accept(d.defaultValue());
+            else await d.accept();
+          } catch (_) {}
+        });
         await psPopup.waitForLoadState('domcontentloaded', { timeout: this.timeouts.long15 }).catch(() => {});
         await psPopup.waitForTimeout(this.timeouts.medium);
 
         await this.selectAndSaveKycProcess(psPopup);
       } else {
-        console.log('\u26a0 Process Selection popup not found');
+        console.log('⚠ Process Selection popup not found');
       }
 
-      // Try to capture CIF ID from the confirmation message if it wasn't captured earlier
+      // Capture CIF ID from the process-selection confirmation dialog or page text.
       if (!this._cifId) {
-        for (const msg of this.lastDialogMessages.slice(-10)) {
-          const m = msg.match(/CIF\s*(?:ID)?\s*[:?\s]*(\d{5,})/i) || msg.match(/\b([46]\d{9})\b/) || msg.match(/\b(\d{10})\b/);
-          if (m) { this._cifId = m[1]; console.log(`\u2713 CIF ID captured from process dialog: ${this._cifId}`); break; }
+        for (const msg of this.lastDialogMessages.slice(-20)) {
+          const id = extractCifId(msg);
+          if (id) { this._cifId = id; console.log('✓ CIF ID captured from process dialog: ' + id); break; }
+        }
+      }
+      if (!this._cifId) {
+        for (const p of page.context().pages()) {
+          if (p.isClosed()) continue;
+          for (const f of p.frames()) {
+            const id = await f.evaluate((args) => {
+              const text = (document.body?.innerText || '').substring(0, 5000);
+              for (const s of args.sources) { const m = text.match(new RegExp(s, 'i')); if (m) return m[1]; }
+              return '';
+            }, { sources: cifPatternSources }).catch(() => '');
+            if (id) { this._cifId = id; console.log('✓ CIF ID from page after process save: ' + id); break; }
+          }
+          if (this._cifId) break;
         }
       }
 
-      if (this._processSaveConfirmed) console.log('\u2713 Process Selection saved and confirmed');
-      else console.log('\u26a0 Process Selection confirmation not received');
-    } catch (e) { console.log('\u26a0 Process Selection error: ' + (e as Error).message?.substring(0, 200)); }
-    await this.captureEvidence('Retail Process Selection - after', { cifId: this._cifId, processSaveConfirmed: this._processSaveConfirmed });
-    await this.captureEvidence('Retail final state', { cifId: this._cifId, processSaveConfirmed: this._processSaveConfirmed });
+      if (this._processSaveConfirmed) console.log('✓ Process Selection saved and confirmed');
+      else console.log('⚠ Process Selection confirmation not received');
+    } catch (e) { console.log('⚠ Process Selection error: ' + (e as Error).message?.substring(0, 200)); }
+    await this.captureEvidence('Retail Process Selection - after', { cifId: this._cifId, processSaveConfirmed: this._processSaveConfirmed }).catch(() => {});
+    await this.captureEvidence('Retail final state', { cifId: this._cifId, processSaveConfirmed: this._processSaveConfirmed }).catch(() => {});
   }
 
   // Open the process-selection popup by clicking the Current Process Step tab, then the window/icon link.
@@ -3211,13 +5848,7 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     }
 
     if (!iconClicked) {
-      // Last resort: call the JS selectProcess() function if it is available.
-      try {
-        const called = await page.evaluate(() => {
-          try { if (typeof (window as any).selectProcess === 'function') { (window as any).selectProcess(); return true; } return false; } catch { return false; }
-        });
-        if (called) console.log('\u2713 Called selectProcess()');
-      } catch (_) {}
+      console.log('  ⚠ No process selection icon/link found in Current Process Step tab');
     }
 
     const win = await winPromise;

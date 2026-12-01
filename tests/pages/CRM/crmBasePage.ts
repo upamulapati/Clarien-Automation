@@ -71,17 +71,24 @@ export class CrmBasePage {
   async findPopupTarget(popup: Page): Promise<any> {
     let bestFrame: any = popup;
     let maxFields = 0;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      if (attempt > 0) await popup.waitForTimeout(2000);
-      maxFields = 0;
-      bestFrame = popup;
-      for (const pf of popup.frames()) {
-        const count = await pf.evaluate(() =>
-          Array.from(document.querySelectorAll('input, select, textarea')).filter(el => {
+    const countFields = async (target: any) => {
+      try {
+        return await target.evaluate(() =>
+          Array.from(document.querySelectorAll('input, select, textarea, table, a, td')).filter(el => {
             const r = (el as HTMLElement).getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           }).length
-        ).catch(() => 0);
+        );
+      } catch (_) { return 0; }
+    };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (attempt > 0) await popup.waitForTimeout(2000);
+      maxFields = 0;
+      bestFrame = popup;
+      const pageCount = await countFields(popup);
+      if (pageCount > maxFields) { maxFields = pageCount; bestFrame = popup; }
+      for (const pf of popup.frames()) {
+        const count = await countFields(pf);
         if (count > maxFields) { maxFields = count; bestFrame = pf; }
       }
       if (maxFields > 0) break;
@@ -255,22 +262,27 @@ export class CrmBasePage {
     await new Promise(r => setTimeout(r, 1000));
     let fieldCount = 0;
     let urlShort = '';
-    for (let i = 0; i < 8; i++) {
+    const countFields = async (target: any) => {
+      try {
+        return await Promise.race([
+          target.evaluate(() =>
+            Array.from(document.querySelectorAll('input, select, textarea, table, a, td')).filter(el => {
+              const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0;
+            }).length
+          ),
+          new Promise<number>(resolve => setTimeout(() => resolve(0), 2000))
+        ]);
+      } catch (_) { return 0; }
+    };
+    for (let i = 0; i < 12; i++) {
       if (popup.isClosed()) { console.log(`  ${label}: popup closed`); return false; }
       const url = popup.url();
       urlShort = url.includes('SSOblank') ? 'SSOblank' : url.substring(url.lastIndexOf('/') + 1).substring(0, 60);
+      const pageCount = await countFields(popup);
+      if (pageCount > fieldCount) fieldCount = pageCount;
       for (const pf of popup.frames()) {
-        try {
-          const count = await Promise.race([
-            pf.evaluate(() =>
-              Array.from(document.querySelectorAll('input, select, textarea, table, a, td')).filter(el => {
-                const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0;
-              }).length
-            ),
-            new Promise<number>(resolve => setTimeout(() => resolve(0), 2000))
-          ]);
-          if (count > fieldCount) fieldCount = count;
-        } catch (_) {}
+        const count = await countFields(pf);
+        if (count > fieldCount) fieldCount = count;
       }
       if (fieldCount > 0) { console.log(`  ${label}: ready (${fieldCount} fields, URL: ${urlShort})`); return true; }
       await new Promise(r => setTimeout(r, 2000));
@@ -333,6 +345,48 @@ export class CrmBasePage {
       }
     }
     return false;
+  }
+
+  protected async lovClearSearchInputs(popup: Page): Promise<void> {
+    if (popup.isClosed()) return;
+    for (const lf of popup.frames()) {
+      const textInputs = await lf.locator('input[type="text"]').all().catch(() => [] as any[]);
+      for (const inp of textInputs) {
+        if (await inp.isVisible().catch(() => false)) {
+          try { await inp.fill(''); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  protected async lovWaitForTableData(popup: Page, timeout = 10000, interval = 500): Promise<void> {
+    const start = Date.now();
+    const hasData = async (): Promise<boolean> => {
+      if (popup.isClosed()) return true;
+      for (const lf of popup.frames()) {
+        const found = await lf.evaluate(() => {
+          const headerLike = /^(Category Value|Code|Value|Description|Category|Location Value|Location Code|Country Code|State Code|City Code|No Records to Display|Simple Lookup|Category Values List|Page)$/i;
+          for (const table of Array.from(document.querySelectorAll('table'))) {
+            for (const row of table.querySelectorAll('tr')) {
+              if (row.querySelector('th')) continue;
+              if (row.querySelector('input, select, textarea, button')) continue;
+              const cells = Array.from(row.querySelectorAll('td')).filter(c => {
+                const t = (c.innerText || '').replace(/\s+/g, ' ').trim();
+                return t.length >= 2 && t.length <= 80 && !headerLike.test(t) && !/Page\s+\d+\s+of\s+\d+/i.test(t) && !/No Records to Display/i.test(t);
+              });
+              if (cells.length >= 1) return true;
+            }
+          }
+          return false;
+        }).catch(() => false);
+        if (found) return true;
+      }
+      return false;
+    };
+    while (Date.now() - start < timeout) {
+      if (await hasData()) return;
+      await popup.waitForTimeout(interval).catch(() => {});
+    }
   }
 
   protected async lovClickSubmit(popup: Page, label: string, config: AppConfig): Promise<boolean> {
@@ -605,6 +659,9 @@ export class CrmBasePage {
           return null;
         }, searchValue);
         if (pair && pair.code && pair.display) {
+          const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
+          pair.code = starTrim(pair.code);
+          pair.display = starTrim(pair.display);
           const junkRegex = /Page\s+\d+\s+of\s+\d+|Category Values List|Location List|Nationality List|Agent Search Results|No Records to Display|Simple Lookup|Category Value|Location Value|Location Code|Country Code|State Code|City Code|Nationality Code|Category Code/i;
           if (!junkRegex.test(pair.code) && !junkRegex.test(pair.display) && pair.code.length <= 50 && pair.display.length <= 80) {
             return pair as { code: string; display: string };
@@ -616,6 +673,9 @@ export class CrmBasePage {
   }
 
   protected async lovSetDirectCodeDisplay(target: any, fieldName: string, code: string, display: string, label: string) {
+    const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
+    code = starTrim(code);
+    display = starTrim(display);
     const junkRegex = /Page\s+\d+\s+of\s+\d+|Category Values List|Location List|Nationality List|Agent Search Results|No Records to Display|Simple Lookup|Category Value|Location Value|Location Code|Country Code|State Code|City Code|Nationality Code|Category Code/i;
     if (!code || !display || junkRegex.test(code) || junkRegex.test(display) || code.length > 50 || display.length > 80) {
       console.log(`  ⚠ Skipping direct ${label} set due to invalid code/display pair: code="${code}", display="${display}"`);
@@ -646,8 +706,9 @@ export class CrmBasePage {
     parentPage: Page; target: any; buttonName: string; searchValue: string;
     label: string; config: AppConfig; directFieldName?: string; parentPopup?: Page;
     fallback?: { code: string; display: string; resolved?: boolean };
+    categoryValue?: string;
   }): Promise<boolean> {
-    const { parentPage, target, buttonName, label, config, directFieldName, parentPopup } = opts;
+    const { parentPage, target, buttonName, label, config, directFieldName, parentPopup, categoryValue } = opts;
     let searchValue = String(opts.searchValue || '').replace(/\*/g, '').trim();
     if (opts.fallback) {
       opts.fallback.code = String(opts.fallback.code || '').replace(/\*/g, '').trim();
@@ -663,13 +724,19 @@ export class CrmBasePage {
 
     let lovBtn: any = null;
     let lovBtnFrame: any = null;
-    const btnOnTarget = target.locator(`input[name="${buttonName}"]`);
-    if (await btnOnTarget.isVisible({ timeout: config.timeouts.short3 }).catch(() => false)) {
-      lovBtn = btnOnTarget; lovBtnFrame = target;
-    } else {
+    const findVisibleButton = async (scope: any) => {
+      const loc = scope.locator(`input[name="${buttonName}"]`);
+      if (await loc.count().catch(() => 0) === 0) return null;
+      const first = loc.first();
+      if (await first.isVisible({ timeout: config.timeouts.short }).catch(() => false)) return first;
+      return null;
+    };
+    lovBtn = await findVisibleButton(target);
+    if (lovBtn) lovBtnFrame = target;
+    if (!lovBtn) {
       for (const f of parentPage.frames()) {
-        const btn = f.locator(`input[name="${buttonName}"]`);
-        if (await btn.isVisible({ timeout: 2000 }).catch(() => false)) { lovBtn = btn; lovBtnFrame = f; break; }
+        lovBtn = await findVisibleButton(f);
+        if (lovBtn) { lovBtnFrame = f; break; }
       }
     }
     // Some LOV buttons exist but are hidden/disabled after a value is already selected.
@@ -721,39 +788,84 @@ export class CrmBasePage {
     }
     if (lovPopup.isClosed()) { console.log(`  ✓ LOV already closed for ${label}`); return true; }
 
-    // Try each visible search input in turn (supports Code and Category Value search fields)
+    // For LookupforCategory popups, an empty search lists all values.
+    // Only list all values when no search term is provided; otherwise go straight to a typed search.
     let selected = false;
     let cd: { code: string; display: string } | null = null;
-    if (searchValue) {
-      for (let inputIdx = 0; inputIdx < 3; inputIdx++) {
-        if (lovPopup.isClosed()) { selected = true; break; }
-        const filled = await this.lovFillSearch(lovPopup, searchValue, label, inputIdx);
-        if (!filled) break; // no more visible search fields
-        await this.lovClickSubmit(lovPopup, label, config);
-        if (!lovPopup.isClosed()) await lovPopup.waitForTimeout(config.timeouts.short).catch(() => {});
-        const values = await this.lovCollectValues(lovPopup);
-        console.log(`  ${label} LOV values (search="${searchValue}" input=${inputIdx}): [${values.slice(0, 20).join(', ')}]`);
-        if (!cd && !lovPopup.isClosed()) {
-          cd = await this.lovFindCodeDisplay(lovPopup, searchValue);
-          if (cd && cd.code && cd.display) {
-            console.log(`  ℹ ${label} code/display pair from LOV: "${cd.display}" / "${cd.code}"`);
-            if (fallback) {
-              fallback.code = cd.code;
-              fallback.display = cd.display;
-              (fallback as any).resolved = true;
-            }
-          }
+    if (!searchValue && lovPopup.url().includes('LookupforCategory')) {
+      console.log(`  Listing all ${label} LOV values (empty search)...`);
+      await this.lovClearSearchInputs(lovPopup);
+      await this.lovClickSubmit(lovPopup, label, config);
+      await this.lovWaitForTableData(lovPopup, 10000, 500).catch(() => {});
+      if (!lovPopup.isClosed()) await lovPopup.waitForTimeout(config.timeouts.short).catch(() => {});
+      const allValues = await this.lovCollectValues(lovPopup);
+      console.log(`  ${label} LOV all values: [${allValues.slice(0, 30).join(', ')}]`);
+      selected = await this.lovSelectByCodeOrValue(lovPopup, searchValue, label, config);
+      if (!cd && !lovPopup.isClosed()) {
+        cd = await this.lovFindCodeDisplay(lovPopup, searchValue);
+        if (cd && cd.code && cd.display) {
+          console.log(`  ℹ ${label} code/display pair from LOV: "${cd.display}" / "${cd.code}"`);
+          if (fallback) { fallback.code = cd.code; fallback.display = cd.display; (fallback as any).resolved = true; }
         }
-        selected = await this.lovSelectByCodeOrValue(lovPopup, searchValue, label, config);
-        if (selected || lovPopup.isClosed() || (cd && cd.code && cd.display)) break;
       }
     }
 
-    // Fallback: empty search to list all values, then select by Code or Category Value
+    // If an empty list was not usable (paginated or not returned), try typed searches.
+    if (searchValue && !selected && !cd) {
+      // Two-field category search when a category was parsed from the LOV button.
+      if (categoryValue && lovPopup.url().includes('LookupforCategory')) {
+        console.log(`  Trying ${label} LOV with category="${categoryValue}" value="${searchValue}"...`);
+        await this.lovClearSearchInputs(lovPopup);
+        const catFilled = await this.lovFillSearch(lovPopup, categoryValue, label, 0);
+        const valFilled = catFilled && await this.lovFillSearch(lovPopup, searchValue, label, 1);
+        if (valFilled) {
+          await this.lovClickSubmit(lovPopup, label, config);
+          await this.lovWaitForTableData(lovPopup, 6000, 500).catch(() => {});
+          if (!lovPopup.isClosed()) await lovPopup.waitForTimeout(config.timeouts.short).catch(() => {});
+          const values = await this.lovCollectValues(lovPopup);
+          console.log(`  ${label} LOV values (category="${categoryValue}" value="${searchValue}"): [${values.slice(0, 20).join(', ')}]`);
+          if (!cd && !lovPopup.isClosed()) {
+            cd = await this.lovFindCodeDisplay(lovPopup, searchValue);
+            if (cd && cd.code && cd.display) {
+              console.log(`  ℹ ${label} code/display pair from LOV: "${cd.display}" / "${cd.code}"`);
+              if (fallback) { fallback.code = cd.code; fallback.display = cd.display; (fallback as any).resolved = true; }
+            }
+          }
+          selected = await this.lovSelectByCodeOrValue(lovPopup, searchValue, label, config);
+        }
+      }
+
+      // Try each visible search input in turn.
+      if (!selected && !cd) {
+        for (let inputIdx = 0; inputIdx < 3; inputIdx++) {
+          if (lovPopup.isClosed()) { selected = true; break; }
+          await this.lovClearSearchInputs(lovPopup);
+          const filled = await this.lovFillSearch(lovPopup, searchValue, label, inputIdx);
+          if (!filled) break;
+          await this.lovClickSubmit(lovPopup, label, config);
+          await this.lovWaitForTableData(lovPopup, 6000, 500).catch(() => {});
+          if (!lovPopup.isClosed()) await lovPopup.waitForTimeout(config.timeouts.short).catch(() => {});
+          const values = await this.lovCollectValues(lovPopup);
+          console.log(`  ${label} LOV values (search="${searchValue}" input=${inputIdx}): [${values.slice(0, 20).join(', ')}]`);
+          if (!cd && !lovPopup.isClosed()) {
+            cd = await this.lovFindCodeDisplay(lovPopup, searchValue);
+            if (cd && cd.code && cd.display) {
+              console.log(`  ℹ ${label} code/display pair from LOV: "${cd.display}" / "${cd.code}"`);
+              if (fallback) { fallback.code = cd.code; fallback.display = cd.display; (fallback as any).resolved = true; }
+            }
+          }
+          selected = await this.lovSelectByCodeOrValue(lovPopup, searchValue, label, config);
+          if (selected || lovPopup.isClosed() || (cd && cd.code && cd.display)) break;
+        }
+      }
+    }
+
+    // Final fallback: empty search to list all values, then select by Code or Category Value.
     if (!selected && !cd && !lovPopup.isClosed()) {
       console.log(`  Retrying ${label} with empty search (all values)...`);
-      await this.lovFillSearch(lovPopup, '', label, 0);
+      await this.lovClearSearchInputs(lovPopup);
       await this.lovClickSubmit(lovPopup, label, config);
+      await this.lovWaitForTableData(lovPopup, 10000, 500).catch(() => {});
       if (!lovPopup.isClosed()) await lovPopup.waitForTimeout(config.timeouts.short).catch(() => {});
       const allValues = await this.lovCollectValues(lovPopup);
       console.log(`  ${label} LOV all values: [${allValues.slice(0, 30).join(', ')}]`);
@@ -762,11 +874,7 @@ export class CrmBasePage {
         cd = await this.lovFindCodeDisplay(lovPopup, searchValue);
         if (cd && cd.code && cd.display) {
           console.log(`  ℹ ${label} code/display pair from LOV (all values): "${cd.display}" / "${cd.code}"`);
-          if (fallback) {
-            fallback.code = cd.code;
-            fallback.display = cd.display;
-            (fallback as any).resolved = true;
-          }
+          if (fallback) { fallback.code = cd.code; fallback.display = cd.display; (fallback as any).resolved = true; }
         }
       }
     }
@@ -840,13 +948,58 @@ export class CrmBasePage {
         if (!sel) return '';
         sel.disabled = false;
         sel.removeAttribute('readonly');
-        for (const o of Array.from(sel.options)) {
-          if (o.text.trim().toUpperCase().includes(a.m.toUpperCase()) || o.value.toUpperCase() === a.m.toUpperCase()) {
-            sel.value = o.value;
+        const search = String(a.m || '').replace(/\*/g, '').trim();
+        if (!search) return '';
+
+        const normalize = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const targets = [search.toUpperCase(), search.toLowerCase(), normalize(search)];
+
+        const options = Array.from(sel.options);
+        const matchOption = (): HTMLOptionElement | null => {
+          // Exact value match
+          for (const o of options) {
+            if (o.value.toUpperCase() === search.toUpperCase()) return o;
+          }
+          // Exact text match
+          for (const o of options) {
+            if (o.text.trim().toUpperCase() === search.toUpperCase()) return o;
+          }
+          // Normalized value/text match
+          for (const o of options) {
+            if (normalize(o.value) === normalize(search) || normalize(o.text) === normalize(search)) return o;
+          }
+          // Starts-with text, then value
+          for (const t of [normalize(search), search.toLowerCase()]) {
+            for (const o of options) {
+              const nt = normalize(o.text);
+              const nv = normalize(o.value);
+              if (nt.startsWith(t) || nv.startsWith(t)) return o;
+            }
+          }
+          // Contains text, then value
+          for (const t of [search.toLowerCase(), normalize(search)]) {
+            for (const o of options) {
+              const ot = o.text.trim().toLowerCase();
+              const ov = o.value.toLowerCase();
+              if (ot.includes(t) || ov.includes(t)) return o;
+            }
+          }
+          return null;
+        };
+
+        const best = matchOption();
+        if (best) {
+          const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
+          const cleanValue = starTrim(best.value);
+          const cleanText = starTrim(best.text);
+          if (best.value !== cleanValue) best.value = cleanValue;
+          if (best.text !== cleanText) best.text = cleanText;
+          if (sel.value !== cleanValue) {
+            sel.value = cleanValue;
             sel.dispatchEvent(new Event('change', { bubbles: true }));
             sel.dispatchEvent(new Event('blur', { bubbles: true }));
-            return o.text.trim();
           }
+          return cleanText;
         }
         return '';
       }, { n: fn, m: match }).catch(() => '');
@@ -928,8 +1081,8 @@ export class CrmBasePage {
    * same table row as the label text and sets both the hidden code input and the
    * visible Cat_/display input. Useful when exact Finacle field names vary.
    */
-  protected async setLovByLabel(frame: any, label: string, code: string, display: string): Promise<boolean> {
-    const result = await frame.evaluate((args: { label: string; code: string; display: string }) => {
+  protected async setLovByLabel(frame: any, label: string, code: string, display: string, noEvent = false): Promise<boolean> {
+    const result = await frame.evaluate((args: { label: string; code: string; display: string; noEvent: boolean }) => {
       const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
       const labelNorm = normalize(args.label);
       const fire = (el: HTMLElement) => {
@@ -966,15 +1119,16 @@ export class CrmBasePage {
           if (inp.tagName.toLowerCase() === 'select') {
             const sel = inp as HTMLSelectElement;
             const v = args.code;
+            const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
             let matched = false;
             for (const o of Array.from(sel.options)) {
               if (o.value.toUpperCase() === v.toUpperCase() || o.text.trim().toUpperCase() === v.toUpperCase()) {
-                sel.value = o.value; matched = true; break;
+                o.value = starTrim(o.value); o.text = starTrim(o.text); sel.value = o.value; matched = true; break;
               }
             }
             if (!matched) {
               for (const o of Array.from(sel.options)) {
-                if (o.text.trim().toUpperCase().includes(v.toUpperCase())) { sel.value = o.value; matched = true; break; }
+                if (o.text.trim().toUpperCase().includes(v.toUpperCase())) { o.value = starTrim(o.value); o.text = starTrim(o.text); sel.value = o.value; matched = true; break; }
               }
             }
             if (matched && sel.value !== sel.dataset.cascadeOldValue) {
@@ -1107,12 +1261,13 @@ export class CrmBasePage {
       if (codeInput.tagName.toLowerCase() === 'select') {
         const sel = codeInput as HTMLSelectElement;
         const search = args.code || args.display;
+        const starTrim = (s: string) => String(s || '').replace(/\*+$/g, '').trim();
         let matched = false;
         for (const o of Array.from(sel.options)) {
           const optText = o.text.replace(/\*/g, '').trim().toUpperCase();
           const optVal = o.value.replace(/\*/g, '').trim().toUpperCase();
           if (optText === search.toUpperCase() || optVal === search.toUpperCase()) {
-            sel.value = o.value; matched = true; break;
+            o.value = starTrim(o.value); o.text = starTrim(o.text); sel.value = o.value; matched = true; break;
           }
         }
         if (!matched) {
@@ -1120,7 +1275,7 @@ export class CrmBasePage {
             const optText = o.text.replace(/\*/g, '').trim().toUpperCase();
             const optVal = o.value.replace(/\*/g, '').trim().toUpperCase();
             if (optText.includes(search.toUpperCase()) || optVal.includes(search.toUpperCase())) {
-              sel.value = o.value; matched = true; break;
+              o.value = starTrim(o.value); o.text = starTrim(o.text); sel.value = o.value; matched = true; break;
             }
           }
         }
@@ -1134,12 +1289,15 @@ export class CrmBasePage {
       const inp = codeInput as HTMLInputElement;
       inp.disabled = false; inp.removeAttribute('readonly');
       if (inp.value !== args.code) {
+        try { (inp as HTMLElement).focus(); } catch (_) {}
         inp.value = args.code;
-        fire(inp, ['input', 'change', 'blur']);
+        fire(inp, ['focus', 'input', 'change']);
         if (inp.dispatchEvent) {
           inp.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: args.code.slice(-1) || 'Tab' }));
+          inp.dispatchEvent(new KeyboardEvent('keypress', { bubbles: true, key: args.code.slice(-1) || 'Tab' }));
           inp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: args.code.slice(-1) || 'Tab' }));
         }
+        fire(inp, ['blur']);
       }
 
       return new Promise<boolean>((resolve) => {
@@ -1148,12 +1306,19 @@ export class CrmBasePage {
             const cat = catInput as HTMLInputElement;
             if (!cat.value || cat.value.trim() === '' || cat.value.toUpperCase() === args.code.toUpperCase()) {
               cat.disabled = false; cat.removeAttribute('readonly');
+              try { (cat as HTMLElement).focus(); } catch (_) {}
               cat.value = args.display;
-              fire(cat, ['input', 'change', 'blur']);
+              fire(cat, ['focus', 'input', 'change', 'blur']);
             }
           }
+          // If the code input was cleared by Finacle validation, set it again.
+          const finalCode = (codeInput as HTMLInputElement).value?.replace(/\*+$/g, '').trim();
+          if (!finalCode && args.code) {
+            (codeInput as HTMLInputElement).value = args.code;
+            fire(codeInput as HTMLInputElement, ['input', 'change', 'blur']);
+          }
           resolve(true);
-        }, 400);
+        }, 600);
       });
     }, { label, code, display }).catch(() => false);
 
@@ -1196,6 +1361,9 @@ export class CrmBasePage {
       any = await this.setGenericFieldByLabel(frame, label, codeVal, preferredType).catch(() => false) || any;
     }
 
+    let resolvedCode = '';
+    let resolvedDisplay = '';
+
     if (typeHint === 'auto' || typeHint === 'lov') {
       any = await this.setTwoTextboxLovByLabel(frame, label, codeVal, displayVal).catch(() => false) || any;
 
@@ -1209,7 +1377,8 @@ export class CrmBasePage {
           ? bn.replace(/^btnone_|^btntwo_/, '')
           : undefined;
         for (const sv of searchValues) {
-          any = await this.selectLovValue({
+          const fallback = { code: codeVal, display: displayVal };
+          const ok = await this.selectLovValue({
             parentPage: this.workingPage,
             target: frame,
             buttonName: bn,
@@ -1217,8 +1386,14 @@ export class CrmBasePage {
             label,
             config: this.config,
             directFieldName,
-            fallback: { code: codeVal, display: displayVal }
-          }).catch(() => false) || any;
+            fallback
+          }).catch(() => false);
+          any = ok || any;
+          // If the LOV popup resolved the real code/display pair, use it later.
+          if ((fallback as any).resolved && fallback.code && fallback.display) {
+            resolvedCode = fallback.code;
+            resolvedDisplay = fallback.display;
+          }
         }
       }
     }
@@ -1267,16 +1442,155 @@ export class CrmBasePage {
           `h_Cat_AccountBO.${suffix}`
         ];
         // Preserve any display value already populated by an earlier LOV popup.
-        const displayToUse = await this.readInputValue(frame, `Cat_${base}`).catch(() => '')
-          || await this.readInputValue(frame, `Cat_AccountModBO.${suffix}`).catch(() => '')
-          || displayVal
-          || codeVal;
-        const set = await this.setLov(frame, [...new Set(codeNames)], [...new Set(catNames)], codeVal, displayToUse, label).catch(() => false);
+        const displayFromCat = await this.readInputValue(frame, `Cat_${base}`).catch(() => '')
+          || await this.readInputValue(frame, `Cat_AccountModBO.${suffix}`).catch(() => '');
+        const displayToUse = resolvedDisplay || displayFromCat || displayVal || codeVal;
+        const codeToUse = resolvedCode || codeVal;
+        const set = await this.setLov(frame, [...new Set(codeNames)], [...new Set(catNames)], codeToUse, displayToUse, label).catch(() => false);
         any = any || set;
       }
     }
 
     return any;
+  }
+
+  protected async findLovButtonByFieldName(frame: any, fieldName: string): Promise<{ name: string; category?: string; onclick?: string }[]> {
+    if (!frame || !fieldName) return [];
+    return frame.evaluate((args: { fieldName: string }) => {
+      const isVisible = (el: Element) => {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        const r = (el as HTMLElement).getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const results: { name: string; category?: string; onclick?: string }[] = [];
+      const addButton = (name: string, category?: string, onclick?: string) => { if (name && !results.some(r => r.name === name)) results.push({ name, category, onclick }); };
+      const field = document.querySelector(`input[name="${args.fieldName}"], select[name="${args.fieldName}"], textarea[name="${args.fieldName}"]`) as HTMLElement | null;
+      const container = field ? (field.closest('tr, td, th, div, li, fieldset, form') || field.parentElement) : null;
+
+      const deriveCategory = (onclick: string, baseName: string): string | undefined => {
+        const quoted = (onclick.match(/'[^']+'/g) || []).map(s => s.slice(1, -1));
+        const cleanBase = baseName.replace(/^((AccountModBO|AccountBO|PsychographicBO|ContactBO|DemographicBO)\.|Cat_|cat_|CAT_)+/i, '');
+        const cat = quoted.find(s => /^[A-Z][A-Z0-9_]*$/.test(s) && s !== cleanBase && s.length <= 60);
+        if (cat) return cat;
+        return undefined;
+      };
+
+      const baseName = args.fieldName.replace(/^Cat_/i, '').replace(/^CAT_/i, '').replace(/^cat_/i, '');
+      const candidates = [args.fieldName, baseName];
+      if (baseName !== args.fieldName) candidates.push(baseName);
+      for (const targetName of new Set(candidates)) {
+        for (const prefix of ['btnone_', 'btntwo_']) {
+          const selector = `input[type="button"][name="${prefix}${targetName}"], input[type="submit"][name="${prefix}${targetName}"], input[type="image"][name="${prefix}${targetName}"]`;
+          const btn = (container || document).querySelector(selector) as HTMLInputElement | null;
+          if (btn && isVisible(btn)) {
+            const onclick = btn.getAttribute('onclick') || '';
+            addButton(btn.getAttribute('name') || '', deriveCategory(onclick, targetName), onclick);
+          }
+        }
+      }
+      if (container) {
+        for (const b of Array.from(container.querySelectorAll('input[type="button"], input[type="submit"], input[type="image"], button, img[onclick], input[onclick]'))) {
+          if (!isVisible(b)) continue;
+          const n = (b as HTMLInputElement).getAttribute('name') || '';
+          const onclick = (b as HTMLElement).getAttribute('onclick') || '';
+          const alt = (b as HTMLInputElement).getAttribute('alt') || '';
+          if (n || /lov|lookup|category|Category/i.test(onclick + ' ' + alt)) {
+            if (n) addButton(n, deriveCategory(onclick, baseName), onclick);
+          }
+        }
+      }
+      return results;
+    }, { fieldName }).catch(() => [] as { name: string; category?: string; onclick?: string }[]);
+  }
+
+  /**
+   * Set a lookup/LOV field by its input name.
+   * Attempts to open the LOV popup and select the workbook value. If no popup
+   * button is available, it falls back to direct entry on the input or select.
+   */
+  protected async setLovByFieldName(frame: any, fieldName: string, value: string, label?: string): Promise<boolean> {
+    const val = String(value || '').trim();
+    if (!frame || !val) return false;
+    const fieldLabel = label || fieldName;
+    const buttons = await this.findLovButtonByFieldName(frame, fieldName);
+    if (buttons.length) {
+      for (const btn of buttons) {
+        const directFieldName = btn.name.startsWith('btnone_') || btn.name.startsWith('btntwo_') ? btn.name.replace(/^btnone_|^btntwo_/, '') : undefined;
+        const ok = await this.selectLovValue({
+          parentPage: this.workingPage,
+          target: frame,
+          buttonName: btn.name,
+          searchValue: val,
+          categoryValue: btn.category,
+          label: fieldLabel,
+          config: this.config,
+          directFieldName
+        }).catch(() => false);
+        if (ok) return true;
+      }
+    }
+    const setOk = await this.setLovCodeAndDisplay(frame, fieldName, val, val, fieldLabel).catch(() => false);
+    return setOk;
+  }
+
+  /**
+   * Set a named LOV/code field and its Cat_/hidden companions directly without opening a popup.
+   * Handles inputs, selects, textareas, and the common Finacle hidden-field variants.
+   */
+  protected async setLovCodeAndDisplay(frame: any, fieldName: string, code: string, display: string, label?: string): Promise<boolean> {
+    const c = String(code || '').trim();
+    const d = String(display || c).trim();
+    if (!frame || !c) return false;
+    const fieldLabel = label || fieldName;
+    return frame.evaluate((args: { fieldName: string; code: string; display: string }) => {
+      const fire = (el: HTMLElement) => {
+        if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      };
+      const stripCat = (n: string) => n.replace(/^Cat_/i, '').replace(/^CAT_/i, '').replace(/^cat_/i, '');
+      const base = stripCat(args.fieldName);
+      const roots = new Set<string>();
+      roots.add(base);
+      if (!/^(AccountModBO|AccountBO|PsychographicBO|ContactBO|DemographicBO)\./i.test(base)) {
+        for (const prefix of ['AccountModBO.', 'AccountBO.', 'PsychographicBO.', 'ContactBO.', 'DemographicBO.']) roots.add(prefix + base);
+      }
+      const names = new Set<string>();
+      const add = (n: string) => { if (n) names.add(n); };
+      for (const r of roots) {
+        add(r);
+        add('Cat_' + r); add('cat_' + r); add('CAT_' + r);
+        for (const p of ['', 'h_', 'H_', '3_', 'pi_', 'PI_']) {
+          add(p + r);
+          add(p + 'Cat_' + r); add(p + 'cat_' + r); add(p + 'CAT_' + r);
+        }
+      }
+      let setAny = false;
+      for (const n of names) {
+        const els = Array.from(document.querySelectorAll(`input[name="${n}"], select[name="${n}"], textarea[name="${n}"]`)) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+        for (const el of els) {
+          if ((el as HTMLInputElement).type === 'button' || (el as HTMLInputElement).type === 'submit' || (el as HTMLInputElement).type === 'image') continue;
+          const isPi = /^pi_/i.test(n);
+          const isDisplay = /^(Cat_|cat_|CAT_|h_Cat_|h_cat_|h_CAT_|H_Cat_|H_cat_|H_CAT_|3_Cat_|3_cat_|3_CAT_)/i.test(n);
+          const valueToUse = isPi ? '1' : (isDisplay ? args.display : args.code);
+          if (el.tagName === 'SELECT') {
+            const sel = el as HTMLSelectElement;
+            const v = String(valueToUse).toUpperCase();
+            for (const o of Array.from(sel.options)) {
+              if (o.value.toUpperCase() === v || o.text.trim().toUpperCase() === v) { sel.value = o.value; fire(sel); setAny = true; break; }
+            }
+          } else {
+            (el as HTMLInputElement | HTMLTextAreaElement).removeAttribute('readonly');
+            (el as HTMLInputElement | HTMLTextAreaElement).value = valueToUse;
+            fire(el as HTMLElement);
+            setAny = true;
+          }
+        }
+      }
+      return setAny;
+    }, { fieldName, code: c, display: d }).catch((e: any) => { console.log(`  ⚠ setLovCodeAndDisplay error for ${fieldLabel}: ${String(e).substring(0, 80)}`); return false; });
   }
 
   /**
@@ -1363,6 +1677,24 @@ export class CrmBasePage {
     for (const f of frames) {
       if (!f) continue;
       try {
+        // Skip hidden/inactive frames. Inactive formDispFrames (e.g. PsychographicMod_det)
+        // can contain stale default selected values that must not be synced into hidden inputs.
+        const frameVisible = await f.evaluate(() => {
+          const isVisibleFrame = (w: Window): boolean => {
+            if (w === w.top) return true;
+            const fe = w.frameElement as HTMLElement;
+            if (!fe) return true;
+            const style = window.getComputedStyle(fe);
+            const r = fe.getBoundingClientRect();
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || r.width === 0 || r.height === 0) return false;
+            return isVisibleFrame(w.parent);
+          };
+          if (!isVisibleFrame(window)) return false;
+          const body = document.body;
+          return !!(body && body.getBoundingClientRect().width > 0 && body.getBoundingClientRect().height > 0);
+        }).catch(() => false);
+        if (!frameVisible) continue;
+
         const count = await f.evaluate(() => {
           const fire = (el: HTMLElement) => {
              if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; }el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1383,7 +1715,17 @@ export class CrmBasePage {
               .replace(/^AccountBO\./i, '')
               .replace(/^AccountModBO\./i, '')
               .replace(/^CorporateBO\./i, '')
-              .replace(/^CorporateModBO\./i, '');
+              .replace(/^CorporateModBO\./i, '')
+              .replace(/^CreditCardBO\./i, '')
+              .replace(/^CreditCardModBO\./i, '')
+              .replace(/^RetailCardBO\./i, '')
+              .replace(/^RetailCardModBO\./i, '')
+              .replace(/^CardBO\./i, '')
+              .replace(/^CardModBO\./i, '')
+              .replace(/^PsychographicBO\./i, '')
+              .replace(/^PsychographicModBO\./i, '')
+              .replace(/^DemographicBO\./i, '')
+              .replace(/^DemographicModBO\./i, '');
           };
 
           for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
@@ -1408,15 +1750,27 @@ export class CrmBasePage {
             const codePrefixes = [
               '',
               'AccountBO.', 'AccountModBO.', 'CorporateBO.', 'CorporateModBO.',
+              'CreditCardBO.', 'CreditCardModBO.', 'RetailCardBO.', 'RetailCardModBO.', 'CardBO.', 'CardModBO.',
+              'PsychographicBO.', 'PsychographicModBO.', 'DemographicBO.', 'DemographicModBO.',
               'h_', 'h_AccountBO.', 'h_AccountModBO.', 'h_CorporateBO.', 'h_CorporateModBO.',
+              'h_CreditCardBO.', 'h_CreditCardModBO.', 'h_RetailCardBO.', 'h_RetailCardModBO.', 'h_CardBO.', 'h_CardModBO.',
+              'h_PsychographicBO.', 'h_PsychographicModBO.', 'h_DemographicBO.', 'h_DemographicModBO.',
               'H_', 'H_AccountBO.', 'H_AccountModBO.', 'H_CorporateBO.', 'H_CorporateModBO.',
-              '3_', '3_AccountBO.', '3_AccountModBO.', '3_CorporateBO.', '3_CorporateModBO.'
+              'H_CreditCardBO.', 'H_CreditCardModBO.', 'H_RetailCardBO.', 'H_RetailCardModBO.', 'H_CardBO.', 'H_CardModBO.',
+              'H_PsychographicBO.', 'H_PsychographicModBO.', 'H_DemographicBO.', 'H_DemographicModBO.',
+              '3_', '3_AccountBO.', '3_AccountModBO.', '3_CorporateBO.', '3_CorporateModBO.',
+              '3_CreditCardBO.', '3_CreditCardModBO.', '3_RetailCardBO.', '3_RetailCardModBO.', '3_CardBO.', '3_CardModBO.',
+              '3_PsychographicBO.', '3_PsychographicModBO.', '3_DemographicBO.', '3_DemographicModBO.'
             ];
 
             const displayPrefixes = [
               'Cat_', 'cat_', 'CAT_',
               'Cat_AccountBO.', 'Cat_AccountModBO.', 'Cat_CorporateBO.', 'Cat_CorporateModBO.',
-              'CAT_AccountBO.', 'CAT_AccountModBO.', 'CAT_CorporateBO.', 'CAT_CorporateModBO.'
+              'Cat_CreditCardBO.', 'Cat_CreditCardModBO.', 'Cat_RetailCardBO.', 'Cat_RetailCardModBO.', 'Cat_CardBO.', 'Cat_CardModBO.',
+              'Cat_PsychographicBO.', 'Cat_PsychographicModBO.', 'Cat_DemographicBO.', 'Cat_DemographicModBO.',
+              'CAT_AccountBO.', 'CAT_AccountModBO.', 'CAT_CorporateBO.', 'CAT_CorporateModBO.',
+              'CAT_CreditCardBO.', 'CAT_CreditCardModBO.', 'CAT_RetailCardBO.', 'CAT_RetailCardModBO.', 'CAT_CardBO.', 'CAT_CardModBO.',
+              'CAT_PsychographicBO.', 'CAT_PsychographicModBO.', 'CAT_DemographicBO.', 'CAT_DemographicModBO.'
             ];
 
             const codeNames = new Set<string>();
@@ -1490,8 +1844,8 @@ export class CrmBasePage {
     }
   }
 
-  protected async setGenericFieldByLabel(frame: any, label: string, value: string, typeHint = 'text'): Promise<boolean> {
-    const result = await frame.evaluate((args: { label: string; value: string; typeHint: string }) => {
+  protected async setGenericFieldByLabel(frame: any, label: string, value: string, typeHint = 'text', noEvent = false): Promise<boolean> {
+    const result = await frame.evaluate((args: { label: string; value: string; typeHint: string; noEvent: boolean }) => {
       const labelText = args.label;
       const typeHint = args.typeHint || 'text';
       const wantSelect = typeHint === 'select';
@@ -1636,9 +1990,37 @@ export class CrmBasePage {
       const inp = control as HTMLInputElement;
       const rawValue = String(args.value).replace(/\*+$/g, '').trim();
 
+      const boolExpand = (s: string) => {
+        const u = s.toUpperCase();
+        if (u === 'Y' || u === 'YES' || u === 'TRUE' || u === '1') return 'YES';
+        if (u === 'N' || u === 'NO' || u === 'FALSE' || u === '0') return 'NO';
+        return s;
+      };
+      const matchesSelectValue = (text: string, value: string, want: string) => {
+        const t = text.toUpperCase();
+        const v = value.toUpperCase();
+        const w = want.toUpperCase();
+        const b = boolExpand(want);
+        if (v === w || t === w || v === b || t === b) return true;
+        if (w === 'N' && (v === 'NO' || t === 'NO' || t.startsWith('NO'))) return true;
+        if (w === 'Y' && (v === 'YES' || t === 'YES' || t.startsWith('YES'))) return true;
+        return false;
+      };
+
       if (tag === 'select') {
         const sel = control as HTMLSelectElement;
         const v = rawValue;
+        const currentOpt = sel.options[sel.selectedIndex];
+        // If the desired value is already selected, just re-fire events to keep hidden companions in sync.
+        if (currentOpt && matchesSelectValue(currentOpt.text.replace(/\*/g, '').trim(), currentOpt.value.replace(/\*/g, '').trim(), v)) {
+          sel.disabled = false;
+          sel.removeAttribute('readonly');
+          if (!args.noEvent) {
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            sel.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
+          return true;
+        }
         let matched = false;
         for (const o of Array.from(sel.options)) {
           const optText = o.text.replace(/\*/g, '').trim().toUpperCase();
@@ -1663,8 +2045,10 @@ export class CrmBasePage {
         if (matched) {
           sel.disabled = false;
           sel.removeAttribute('readonly');
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          sel.dispatchEvent(new Event('blur', { bubbles: true }));
+          if (!args.noEvent) {
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            sel.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
           return true;
         }
       } else if (tag === 'input' && (inp.type === 'checkbox' || inp.type === 'radio')) {
@@ -1673,15 +2057,29 @@ export class CrmBasePage {
         inp.checked = desired;
         inp.disabled = false;
         inp.removeAttribute('readonly');
-        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        if (!args.noEvent) {
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+        }
         return true;
       } else {
+        // Avoid re-typing a value that is already present to prevent the CRM lookup handlers
+        // from re-formatting or clearing paired hidden fields.
+        if (inp.value === rawValue) {
+          if (!args.noEvent) {
+            control.dispatchEvent(new Event('input', { bubbles: true }));
+            control.dispatchEvent(new Event('change', { bubbles: true }));
+            control.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
+          return true;
+        }
         inp.value = rawValue;
         inp.disabled = false;
         inp.removeAttribute('readonly');
-        control.dispatchEvent(new Event('input', { bubbles: true }));
-        control.dispatchEvent(new Event('change', { bubbles: true }));
-        control.dispatchEvent(new Event('blur', { bubbles: true }));
+        if (!args.noEvent) {
+          control.dispatchEvent(new Event('input', { bubbles: true }));
+          control.dispatchEvent(new Event('change', { bubbles: true }));
+          control.dispatchEvent(new Event('blur', { bubbles: true }));
+        }
 
         // Sync any hidden companion input (e.g. h_CorporateBO.no_Of_Employees)
         // so server-side integer validation sees the value we typed.
@@ -1692,15 +2090,17 @@ export class CrmBasePage {
             const h = document.querySelector(`input[type="hidden"][name="${hn}"]`) as HTMLInputElement | null;
             if (h && h !== inp && h.value !== rawValue) {
               h.value = rawValue;
-              h.dispatchEvent(new Event('input', { bubbles: true }));
-              h.dispatchEvent(new Event('change', { bubbles: true }));
+              if (!args.noEvent) {
+                h.dispatchEvent(new Event('input', { bubbles: true }));
+                h.dispatchEvent(new Event('change', { bubbles: true }));
+              }
             }
           }
         }
         return true;
       }
       return false;
-    }, { label, value, typeHint }).catch(() => false);
+    }, { label, value, typeHint, noEvent }).catch(() => false);
 
     if (result) {
       console.log('✓ ' + label + ' = "' + value + '"');
@@ -2299,8 +2699,11 @@ export class CrmBasePage {
     const cardRecords = Array.isArray(endToEnd.creditCardData) ? endToEnd.creditCardData : [];
     if (bankRecords.length === 0 && cardRecords.length === 0) return false;
 
-    const bankRelationTypeFallback = String(endToEnd.employmentData?.bankRelationType || 'CUSTOMER').trim();
+    const bankRelationTypeFallback = String(endToEnd.employmentData?.bankRelationType || endToEnd.customerData?.bankRelationType || 'CUSTOMER').trim();
     for (const rec of bankRecords) {
+      if (!rec.bankRelationType || String(rec.bankRelationType).trim() === '') rec.bankRelationType = bankRelationTypeFallback;
+    }
+    for (const rec of cardRecords) {
       if (!rec.bankRelationType || String(rec.bankRelationType).trim() === '') rec.bankRelationType = bankRelationTypeFallback;
     }
     const tabLabels = ['Other Bank and Credit Card', 'Other Bank and Credit Card Details', 'Other Bank', 'Credit Card', 'Banking Details'];
@@ -2468,84 +2871,125 @@ export class CrmBasePage {
     return true;
   }
 
+  /**
+   * Directly set a field's visible and hidden controls by label without firing
+   * change/blur events, so Finacle does not open calendar/LOV popups.
+   */
+  protected async setDirectFieldByLabel(frame: any, labels: string[], value: string): Promise<boolean> {
+    if (!value || !String(value).trim()) return false;
+    return frame.evaluate((args: { labels: string[]; value: string }) => {
+      const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
+      const targetLabels = args.labels.map(normalize);
+      const isVisible = (el: HTMLElement) => {
+        if (String(((el as HTMLInputElement).type || '')).toLowerCase() === 'hidden') return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const setControl = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, val: string) => {
+        (el as any).disabled = false;
+        el.removeAttribute('readonly');
+        if (el.tagName === 'SELECT') {
+          const sel = el as HTMLSelectElement;
+          const v = val.toUpperCase().trim();
+          for (const o of Array.from(sel.options)) {
+            if (o.text.trim().toUpperCase() === v || o.value.toUpperCase() === v) { sel.value = o.value; return; }
+          }
+          for (const o of Array.from(sel.options)) {
+            if (o.text.trim().toUpperCase().includes(v) || o.value.toUpperCase().includes(v)) { sel.value = o.value; return; }
+          }
+        } else {
+          (el as HTMLInputElement).value = val;
+        }
+      };
+      const setPiFlag = (base: string) => {
+        const pi = document.querySelector(`input[name="pi_${base}"], input[name="PI_${base}"]`) as HTMLInputElement;
+        if (pi) { pi.value = '1'; pi.disabled = false; pi.removeAttribute('readonly'); }
+      };
+      const allLabels = Array.from(document.querySelectorAll('label, td, th, div, span, p')) as HTMLElement[];
+      for (const labelEl of allLabels) {
+        const t = normalize(labelEl.innerText || labelEl.textContent);
+        if (targetLabels.some(l => t === l || t.includes(l))) {
+          const container = labelEl.closest('tr, td, div, li, fieldset, form') || labelEl.parentElement;
+          if (!container) continue;
+          const controls = Array.from(container.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+          let anySet = false;
+          for (const ctrl of controls) {
+            if ((ctrl as HTMLInputElement).type === 'button') continue;
+            setControl(ctrl, args.value);
+            anySet = true;
+          }
+          if (anySet) {
+            const visibleCtrl = controls.find(c => isVisible(c as HTMLElement));
+            if (visibleCtrl) {
+              const base = (visibleCtrl.name || '').replace(/^((3_|h_|H_|pi_|PI_|AccountBO\\.|AccountModBO\\.|Cat_|cat_|CAT_)+)/gi, '').trim();
+              if (base) {
+                const names = [base, `Cat_${base}`];
+                const prefixes = ['', 'h_', 'H_', '3_'];
+                for (const name of names) {
+                  for (const p of prefixes) {
+                    const els = Array.from(document.querySelectorAll(`input[name="${p}${name}"], select[name="${p}${name}"]`)) as (HTMLInputElement | HTMLSelectElement)[];
+                    for (const el of els) {
+                      if ((el as HTMLInputElement).type === 'button') continue;
+                      (el as any).disabled = false;
+                      el.removeAttribute('readonly');
+                      setControl(el, args.value);
+                    }
+                  }
+                }
+                setPiFlag(base);
+              }
+            }
+            return true;
+          }
+        }
+      }
+      return false;
+    }, { labels, value }).catch(() => false);
+  }
+
   protected async fillOtherBankRecord(frame: any, rec: any, meta: any): Promise<void> {
-    await this.selectBankBranchInLov(frame, rec.bankName, rec.branchName);
-    await this.fillSectionByMeta(frame, 'otherBankData', rec, meta);
-    if (rec.bankRelationType) {
-      await this.setGenericFieldByLabel(frame, 'Bank Relation Type', rec.bankRelationType, 'select').catch(() => {});
+    const bankName = rec.bankName || rec.bank || '';
+    const branchName = rec.branchName || rec.branch || '';
+    if (bankName || branchName) {
+      await this.selectBankBranchInLov(frame, bankName, branchName);
     }
+    if (rec.productCategory) await this.setGenericFieldByLabel(frame, 'Product Category', rec.productCategory, 'select', true);
+    if (rec.accountId) await this.setGenericFieldByLabel(frame, 'A/c. ID', rec.accountId, 'text', true);
+    if (rec.channel) await this.setGenericFieldByLabel(frame, 'Channel', rec.channel, 'select', true);
+    if (rec.relationshipStartDate) await this.setGenericFieldByLabel(frame, 'Relationship Start Date', rec.relationshipStartDate, 'text', true);
+    if (rec.reasonForContinuedAssociation) await this.setGenericFieldByLabel(frame, 'Reason for Continued Association', rec.reasonForContinuedAssociation, 'text', true);
+    if (rec.previousAcStatus) await this.setGenericFieldByLabel(frame, 'Previous A/c. Status', rec.previousAcStatus, 'select', true);
+    if (rec.bankRelationType) await this.setGenericFieldByLabel(frame, 'Bank Relation Type', rec.bankRelationType, 'select', true);
   }
 
   protected async fillCreditCardRecord(frame: any, rec: any, meta: any): Promise<void> {
-    const setIfFound = async (labels: string[], value: string, typeHint = 'text') => {
-      if (!value || !value.trim()) return false;
-      for (const label of labels) {
-        if (await this.setGenericFieldByLabel(frame, label, value, typeHint).catch(() => false)) return true;
-      }
-      return false;
-    };
-    const setHiddenByLabels = async (labels: string[], value: string) => {
-      if (!value || !value.trim()) return false;
-      const normalized = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
-      const targetLabels = labels.map(normalized);
-      return await frame.evaluate((args: { labels: string[]; value: string }) => {
-        const norm = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
-        const fire = (el: HTMLElement) => {  if (el.tagName === 'SELECT') { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return; }el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
-        const rows = Array.from(document.querySelectorAll('tr'));
-        for (const row of rows) {
-          const cells = Array.from(row.querySelectorAll('td, th'));
-          for (const cell of cells) {
-            if (args.labels.some(l => norm(cell.textContent || '').includes(l))) {
-              const inputs = Array.from(row.querySelectorAll('input, select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
-              for (const inp of inputs) {
-                if ((inp as HTMLInputElement).type === 'hidden') (inp as HTMLElement).removeAttribute('type');
-                inp.removeAttribute('readonly');
-                inp.removeAttribute('disabled');
-                if (inp.tagName.toLowerCase() === 'select') {
-                  const sel = inp as HTMLSelectElement;
-                  for (const o of Array.from(sel.options)) {
-                    if (o.text.toUpperCase().includes(args.value.toUpperCase()) || o.value.toUpperCase() === args.value.toUpperCase()) {
-                      sel.value = o.value; fire(sel); break;
-                    }
-                  }
-                } else {
-                  inp.value = args.value; fire(inp as HTMLElement);
-                }
-              }
-              return true;
-            }
-          }
-        }
-        return false;
-      }, { labels: targetLabels, value }).catch(() => false);
-    };
-
-    // Franchise first so Card Type options load
     const franchise = rec.franchise || rec.cardFranchise || '';
-    if (franchise && (await setIfFound(['Franchise'], franchise, 'select'))) {
-      await this.workingPage.waitForTimeout(1500).catch(() => {});
-    }
+    if (franchise) await this.setGenericFieldByLabel(frame, 'Franchise', franchise, 'select', false);
 
     const cardType = rec.cardType || rec.type || '';
-    await setIfFound(['Card Type', 'Type'], cardType, 'select') || await setHiddenByLabels(['Card Type', 'Type'], cardType);
+    if (cardType) {
+      // The UI label may be "Card Type" or "Credit Type"; try both.
+      let cardTypeSet = await this.setGenericFieldByLabel(frame, 'Card Type', cardType, 'select', false);
+      if (!cardTypeSet) cardTypeSet = await this.setGenericFieldByLabel(frame, 'Credit Type', cardType, 'select', false);
+      if (!cardTypeSet) console.log(`⚠ Credit Card Type could not be set: ${cardType}`);
+    }
 
     const bankName = rec.bankName || rec.issuingBank || '';
-    if (!await setIfFound(['Bank Name', 'Issuing Bank', 'Bank'], bankName, 'text')) {
-      await setHiddenByLabels(['Bank Name', 'Issuing Bank', 'Bank'], bankName);
-    }
+    if (bankName) await this.setGenericFieldByLabel(frame, 'Bank Name', bankName, 'text', true);
 
     const cardNo = rec.creditCardNo || rec.cardNo || rec.cardNumber || '';
-    if (!await setIfFound(['Credit Card No.', 'Credit Card No', 'Card No.', 'Card No', 'Card Number', 'CreditCardNo'], cardNo, 'text')) {
-      await setHiddenByLabels(['Credit Card No.', 'Card No.', 'Card Number'], cardNo);
-    }
+    if (cardNo) await this.setGenericFieldByLabel(frame, 'Credit Card No.', cardNo, 'text', true);
 
     // Optional credit-card fields if present in the record
-    if (rec.validFrom) await setIfFound(['Valid From'], rec.validFrom, 'text');
-    if (rec.validTill) await setIfFound(['Valid Till', 'Valid To'], rec.validTill, 'text');
-    if (rec.outstandingAmount || rec.outstandingAmt) await setIfFound(['Outstanding Amt.', 'Outstanding Amount'], rec.outstandingAmount || rec.outstandingAmt, 'text');
-    if (rec.creditLimit) await setIfFound(['Credit Limit'], rec.creditLimit, 'text');
-    if (rec.ccy) await setIfFound(['CCY', 'Currency'], rec.ccy, 'text');
-    if (rec.internationallyValid) await setIfFound(['Internationally Valid'], rec.internationallyValid, 'select');
+    if (rec.validFrom) await this.setGenericFieldByLabel(frame, 'Valid From', rec.validFrom, 'text', true);
+    if (rec.validTill) await this.setGenericFieldByLabel(frame, 'Valid Till', rec.validTill, 'text', true);
+    if (rec.outstandingAmount || rec.outstandingAmt) await this.setGenericFieldByLabel(frame, 'Outstanding Amt.', rec.outstandingAmount || rec.outstandingAmt, 'text', true);
+    if (rec.creditLimit) await this.setGenericFieldByLabel(frame, 'Credit Limit', rec.creditLimit, 'text', true);
+    if (rec.ccy) await this.setGenericFieldByLabel(frame, 'CCY', rec.ccy, 'text', true);
+    if (rec.internationallyValid) await this.setGenericFieldByLabel(frame, 'Internationally Valid', rec.internationallyValid, 'select', false);
+    if (rec.bankRelationType) await this.setGenericFieldByLabel(frame, 'Bank Relation Type', rec.bankRelationType, 'select', false);
 
     await this.syncSelectHiddenFields(frame).catch(() => {});
   }
@@ -2708,7 +3152,8 @@ export class CrmBasePage {
     const frame = this.accountFrame || this.workingPage;
 
     if (required) {
-      await this.setSelectOrLovByLabel(frame, 'Foreign A/c. Tax Reporting Required', required, undefined, 'select').catch(() => {});
+      // Fire change/blur so dependent fields (like Foreign Tax Reporting Status) are enabled.
+      await this.setGenericFieldByLabel(frame, 'Foreign A/c. Tax Reporting Required', required, 'select', false);
     }
 
     // Retail Tax Certification Status is a reason dropdown. Use the workbook value if it is a valid
@@ -2719,13 +3164,15 @@ export class CrmBasePage {
       statusToUse = 'NO TIN IS REQUIRED';
     }
     if (statusToUse) {
-      await this.setSelectOrLovByLabel(frame, 'Foreign Tax Reporting Status', statusToUse, undefined, 'select').catch(() => {});
+      // Fire change/blur so hidden CRM code/display/presence companions are populated.
+      await this.setGenericFieldByLabel(frame, 'Foreign Tax Reporting Status', statusToUse, 'select', false);
       // Final fallback: only fill a select clearly associated with Foreign Tax Reporting Status.
       await this.setSelectByOptionText(frame, 'NO TIN IS REQUIRED', 'Foreign Tax Reporting Status').catch(() => {});
     }
+    console.log(`  Tax Certification - Required: ${required}, Status: ${statusToUse}, Country: ${country}`);
 
-    if (country) {
-      await this.setSelectOrLovByLabel(frame, 'Foreign Tax Reporting Country', country, countryDisplay, 'lov').catch(() => {});
+    if (country && required.toUpperCase() === 'Y') {
+      await this.setGenericFieldByLabel(frame, 'Foreign Tax Reporting Country', country, 'text', false);
     }
     await this.syncSelectHiddenFields(frame).catch(() => {});
     // Some Retail forms require a Tax Certification reason/sub-category (e.g. NO TIN IS REQUIRED) when reporting is N.
@@ -2802,6 +3249,9 @@ export class CrmBasePage {
         const n = String(f.name?.() || '').toLowerCase();
         if (n === 'formdispframe') return true;
         if (u.includes('lookupforcategory') || u.includes('concessionselection') || u.includes('corprelbankdet') || u.includes('processselection') || u.includes('relationshipmaintenance')) return false;
+        // Retail CIF formDispFrame URLs
+        if (/\b(accountmod_det|account_det|demographicmod_det|psychographicmod_det|retailtf_det|relbanksmodlist|cifmod_det|mainaccountdetform|maindemographicdetform|mainpsychographicdetform|maintfdetform)\b/.test(u)) return true;
+        // Corporate CIF URLs
         if (/corp(general|relationship|pref|fin|create|mod|account|det)/.test(u)) return true;
         if (u.includes('wizard') && (u.includes('corp') || u.includes('account') || u.includes('mod'))) return true;
         return false;
@@ -2813,7 +3263,10 @@ export class CrmBasePage {
     };
     const isKnownMainUrl = (url: string) => {
       const u = url.toLowerCase();
-      return u.includes('corpgeneralmoddet') || u.includes('corpcreatedetwizard') || u.includes('corpmod') || u.includes('accountmod_det') || u.includes('account_det') || u.includes('mod_det') || u.includes('wizard');
+      return u.includes('corpgeneralmoddet') || u.includes('corpcreatedetwizard') || u.includes('corpmod') ||
+             u.includes('accountmod_det') || u.includes('account_det') || u.includes('mod_det') ||
+             u.includes('demographicmod_det') || u.includes('psychographicmod_det') ||
+             u.includes('retailtf_det') || u.includes('relbanksmodlist') || u.includes('wizard');
     };
 
     // Reuse the cached main form frame if it is still valid.
@@ -2842,7 +3295,8 @@ export class CrmBasePage {
           const url = f.url();
           if ((isKnownMainUrl(url) || patterns.some(p => url.includes(p)) || f.name?.() === 'formDispFrame') && isMainFormFrame(f)) {
             const count = await countFields(f);
-            if (count > mainCount) { mainFrame = f; mainCount = count; }
+            // The named formDispFrame is the canonical main form even if it is currently hidden (count 0).
+            if (count > mainCount || (f.name?.() === 'formDispFrame' && !mainFrame)) { mainFrame = f; mainCount = count; }
           }
         } catch (_) {}
       }

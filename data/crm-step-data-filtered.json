@@ -31,7 +31,7 @@
         "preferredName": "Petrson",
         "shortName": "AS",
         "dateOfBirth": "10/11/1990",
-        "nonResidentDate": "01/01/2023",
+        "nonResidentDate": "01/01/2020",
         "futureDateForError": "01/01/2035",
         "segment": "RET",
         "segmentDisplay": "RETAIL",
@@ -41,22 +41,20 @@
         "nativeLanguage": "English",
         "preferredLanguage": "India (English)",
         "region": "CBBDA",
-        "tdsTable": "TDS01",
-        "sector": "540",
+        "tdsTable": "PCHFB",
+        "sector": "MIGR",
         "preferredLocale": "en_US",
         "defaultChannelForAlerts": "BRANCH",
-        "primaryRelationshipManagerId": "MPRIDHAM",
-        "baselProfilingRequired": "N",
+        "primaryRelationshipManagerId": "FIVUSR",
+        "subSegmentDisplay": "REGULAR",
         "gender": "MALE",
         "fullName": "Abby Spik",
-        "minorIndicator": "N",
+        "cityOfBirthCode": "HAMI",
         "cityOfBirth": "HAMILTON",
-        "seniorCitizenApplicableDate": "19/11/2055",
-        "nonResidentIndicator": "N",
         "staffIndicator": "N",
-        "customerType": "41",
+        "customerTypeCode": "41",
+        "customerType": "Retail",
         "customerStatus": "ACTIVE",
-        "chargeLevelCode": "ZERO CHARGE",
         "healthCode": "GOOD STATUS",
         "priority": "Silver",
         "customerSwiftCode": "SWIFT",
@@ -66,23 +64,20 @@
         "subSector": "BANK",
         "availedTradeServices": "N",
         "riskRating": "1",
-        "submitForKyc": "N",
         "assetClassification": "SYSTEM UPGRADE & DOWGRADE",
         "fcptExemption": "N",
         "preferredCalendar": "GREGORIAN",
         "baseCcy": "BMD",
         "preferredCommunicationChannel": "Email",
-        "purgeAllowed": "N",
         "enableCrmAlerts": "Y",
-        "enableEBanking": "N",
         "secondaryRelationshipManagerId": "KLANGDON",
-        "relationshipStartDate": "02/11/2026"
+        "relationshipStartDate": "01/01/2020"
       },
       "contactData": {
         "preferredAddressType": "Mailing",
         "addressType": "Mailing",
         "addressLabel": "HAMILTON",
-        "startDate": "19/11/2026",
+        "startDate": "01/01/2020",
         "streetNo": "123",
         "streetName": "Main Street",
         "houseNo": "45",
@@ -90,15 +85,15 @@
         "buildingLevel": "Hamilton",
         "suburb": "Downtown",
         "localityName": "Central",
-        "zip": "HM11",
-        "addressLine1": "Main Street Hamilton",
-        "city": "HAMILTON",
-        "state": "TUNAPUNA",
+        "zip": "HM08",
+        "addressLine1": "123 Main Street Hamilton",
+        "city": "WOODSTOCK",
+        "state": "STOCKHOLM",
         "country": "Bermuda",
-        "preferredContactNoType": "WORK PHONE 1",
+        "preferredContactNoType": "COMMUNICATION PHONE 1",
         "preferredEmailIdType": "COMMUNICATION",
         "preferredMobileTypeForAlerts": "WORK PHONE 1",
-        "phoneType": "WORK PHONE 1",
+        "phoneType": "COMMUNICATION PHONE 1",
         "countryCode": "91",
         "areaCode": "816",
         "phoneNumber": "9876635",
@@ -108,7 +103,7 @@
           {
             "addressType": "Mailing",
             "addressLabel": "HAMILTON",
-            "startDate": "19/11/2026",
+            "startDate": "01/01/2020",
             "streetNo": "123",
             "streetName": "Main Street",
             "houseNo": "45",
@@ -116,25 +111,62 @@
             "buildingLevel": "Hamilton",
             "suburb": "",
             "localityName": "",
-            "zip": "HM11",
-            "addressLine1": "Main Street Hamilton",
-            "city": "HAMILTON",
-            "state": "TUNAPUNA",
+            "zip": "HM08",
+            "addressLine1": "123 Main Street Hamilton",
+            "city": "WOODSTOCK",
+            "state": "STOCKHOLM",
+            "country": "Bermuda"
+          },
+          {
+            "addressType": "Home",
+            "addressLabel": "HAMILTON",
+            "startDate": "01/01/2020",
+            "streetNo": "45",
+            "streetName": "Main Street",
+            "houseNo": "123",
+            "premiseName": "Building A",
+            "buildingLevel": "1",
+            "suburb": "Downtown",
+            "localityName": "Central",
+            "zip": "HM08",
+            "addressLine1": "123 Main Street Hamilton",
+            "city": "WOODSTOCK",
+            "state": "STOCKHOLM",
             "country": "Bermuda"
           }
         ],
         "phones": [
           {
-            "phoneType": "WORK PHONE 1",
+            "phoneType": "COMMUNICATION PHONE 1",
             "countryCode": "91",
             "areaCode": "816",
             "phoneNumber": "9876635"
+          },
+          {
+            "phoneType": "HOME PHONE 1",
+            "countryCode": "92",
+            "areaCode": "817",
+            "phoneNumber": "9876633"
+          },
+          {
+            "phoneType": "MOBILE NUMBER 1",
+            "countryCode": "93",
+            "areaCode": "827",
+            "phoneNumber": "9875633"
           }
         ],
         "emails": [
           {
             "emailType": "COMMUNICATION",
             "email": "corp.test2@bank.com"
+          },
+          {
+            "emailType": "HOME",
+            "email": "test3.user@bank.com"
+          },
+          {
+            "emailType": "WORK",
+            "email": "test2.user@bank.com"
           }
         ]
       },
@@ -164,109 +196,37 @@
       },
       "taxCertificationData": {
         "foreignAcTaxReportingRequired": "N",
-        "foreignTaxReportingStatus": "ACTIVE",
-        "foreignTaxReportingCountry": "BM",
-        "foreignACTaxReportingRequired": "N"
+        "foreignTaxReportingStatus": "",
+        "foreignTaxReportingCountry": "",
+        "foreignTaxReportingCountryDisplay": ""
       },
       "demographicData": {
-        "nationality": "BM",
-        "nationalityDisplay": "BERMUDA",
+        "nationality": "AD",
+        "nationalityDisplay": "ANDORRA",
         "countryOfBirth": "BM",
         "countryOfBirthDisplay": "BERMUDA",
         "maritalStatus": "Married",
-        "availableChannels": "ATM, BRANCH, EMAIL",
-        "nonResidentCountryType": "Bilateral",
-        "mailingPreferred": "Y",
-        "holdMailIndicator": "N",
-        "emailingPreferred": "Y",
-        "totalFundBase": "10000",
-        "otherLimits": "10000",
-        "shareholderIndicator": "N",
-        "taxRateTableCode": "TAX SLAB CODE",
-        "residingSince": "08/11/2018",
-        "nonResidentsRelative": "A003",
-        "netWorth": "60000",
-        "deposits": "40000"
+        "availableChannels": ""
       },
-      "qualificationData": [
-        {
-          "qualification": "GRADUATE",
-          "graduationDay": "02/11/2022",
-          "instituteOrUniversity": "BERMUDA UNIVERSITY",
-          "mainSubject": "MAX",
-          "marksObtained": "950",
-          "marksObtainedPcnt": "95",
-          "classObtained": "FIRST"
-        }
-      ],
+      "qualificationData": [],
       "employmentData": {
-        "employmentType": "EMPLOYED",
-        "incomeType": "Stable",
-        "incomeFrequency": "MONTHLY",
-        "bankRelationType": "CUSTOMER",
-        "pensioner": "N",
-        "employeeDesignation": "DIRECTOR OFFICER",
-        "paymentMode": "CASH",
-        "industryType": "4461"
+        "employmentType": "SALARIED"
       },
       "incomeExpenseData": {
         "incomeType": "SALARIED",
         "currency": "BMD",
-        "grossIncome": "150000",
-        "annualOperatingExpense": "15000",
-        "employmentType": "EMPLOYED",
-        "monthlyHouseholdExpenses": "3000",
-        "monthlyLoanPayment": "1000",
-        "monthlyLoanPaymentToBank": "100",
-        "monthlyThirdPartyLoanAmt": "0",
-        "monthlyExpenseCommitments": "0",
-        "otherMonthlyExpenses": "2000",
-        "totalMonthlyDebtServiceAmt": "0",
-        "totalMonthlyExpenses": "6100"
+        "grossIncome": "50000",
+        "annualOperatingExpense": "15000"
       },
-      "individualProfileOrPreferenceData": {
-        "riskFactors": "2",
-        "behaviouralScore": "780",
-        "hobbies": "Music, Sports, Health",
-        "lifeCycleStage": "Established"
-      },
-      "segmentationData": {
-        "enableSegmentation": "Y",
-        "preferentialRelationshipDiscount1": "0",
-        "preferentialRelationshipDiscount2": "0",
-        "preferentialRelationshipDiscountPcnt1": "0",
-        "preferentialRelationshipDiscountPcnt2": "0",
-        "userFlag1": "Y",
-        "userFlag2": "Y"
-      },
+      "individualProfileOrPreferenceData": {},
+      "segmentationData": {},
       "relationshipData": [],
-      "assetData": [
-        {
-          "assetType": "PROPERTY",
-          "typeOfProperty": "Residential",
-          "financingMode": "self financed"
-        }
-      ],
+      "assetData": [],
       "productPreferenceData": [],
       "creditBureauPreferenceData": [],
       "transactionPlanData": [],
-      "otherBankData": [
-        {
-          "bankName": "CLARIEN BANK LIMITED",
-          "branchName": "CLARIEN BANK LIMITED",
-          "productCategory": "BSX ACCOUNT",
-          "accountId": "1234567",
-          "channel": "ANY"
-        }
-      ],
-      "creditCardData": [
-        {
-          "franchise": "Amex",
-          "bankName": "CLARIEN BANK LIMITED",
-          "cardType": "Gold",
-          "creditCardNo": "9876548798760000"
-        }
-      ],
+      "otherBankData": [],
+      "creditCardData": [],
       "riskBaselData": {},
       "expectedDocCodes": [
         "CODOC",
@@ -337,23 +297,39 @@
       ],
       "documents": [
         {
-          "documentType": "OTHER",
-          "documentCode": "OTDOC",
-          "uniqueId": "12345",
-          "placeOfIssue": "AGEN",
-          "mandatoryDocument": "Y",
-          "countryOfIssue": "BM",
-          "issueDate": "20/11/2026",
+          "documentType": "IDCUS",
+          "documentCode": "IDPAS",
+          "uniqueId": "ID123456",
+          "placeOfIssue": "HAMILTON",
+          "issueDate": "01/01/2020",
+          "expiryDate": "01/01/2030",
+          "receivedOn": "02/01/2020",
           "isPreferred": "Y"
         }
       ],
       "currencies": [
         {
           "ccy": "BMD",
-          "creditDiscountPcnt": "0",
-          "debitDiscountPcnt": "0",
-          "withholdingTaxPcnt": "0",
-          "withholdingTaxFloorLimit": "0",
+          "creditDiscountPcnt": "5",
+          "debitDiscountPcnt": "3",
+          "withholdingTaxPcnt": "2",
+          "withholdingTaxFloorLimit": "1000",
+          "preferentialExpiryDate": "31/12/2099"
+        },
+        {
+          "ccy": "EUR",
+          "creditDiscountPcnt": "8",
+          "debitDiscountPcnt": "5",
+          "withholdingTaxPcnt": "3",
+          "withholdingTaxFloorLimit": "100",
+          "preferentialExpiryDate": "31/12/2099"
+        },
+        {
+          "ccy": "AUD",
+          "creditDiscountPcnt": "7",
+          "debitDiscountPcnt": "5",
+          "withholdingTaxPcnt": "2",
+          "withholdingTaxFloorLimit": "1000",
           "preferentialExpiryDate": "31/12/2099"
         }
       ],
@@ -453,14 +429,14 @@
               85,
               86,
               87,
-              88
+              88,
+              89,
+              90
             ]
           },
           "contactData": {
             "isArray": false,
             "indices": [
-              111,
-              112,
               113,
               114,
               115,
@@ -484,7 +460,9 @@
               133,
               134,
               135,
-              224
+              136,
+              137,
+              226
             ]
           },
           "documents": {
@@ -492,8 +470,6 @@
             "arrayKey": "uniqueId",
             "fallback": "validDocData",
             "indices": [
-              136,
-              137,
               138,
               139,
               140,
@@ -508,8 +484,10 @@
               149,
               150,
               151,
-              225,
-              226
+              152,
+              153,
+              227,
+              228
             ]
           },
           "currencies": {
@@ -517,27 +495,25 @@
             "arrayKey": "ccy",
             "fallback": "validCcyData",
             "indices": [
-              152,
-              153,
               154,
               155,
               156,
-              157
+              157,
+              158,
+              159
             ]
           },
           "taxCertificationData": {
             "isArray": false,
             "indices": [
-              158,
-              159,
-              160
+              160,
+              161,
+              162
             ]
           },
           "demographicData": {
             "isArray": false,
             "indices": [
-              161,
-              162,
               163,
               164,
               165,
@@ -554,27 +530,27 @@
               176,
               177,
               178,
-              179
+              179,
+              180,
+              181
             ]
           },
           "qualificationData": {
             "isArray": true,
             "arrayKey": "qualification",
             "indices": [
-              180,
-              181,
               182,
               183,
               184,
               185,
-              186
+              186,
+              187,
+              188
             ]
           },
           "employmentData": {
             "isArray": false,
             "indices": [
-              187,
-              188,
               189,
               190,
               191,
@@ -584,14 +560,14 @@
               195,
               196,
               197,
-              198
+              198,
+              199,
+              200
             ]
           },
           "incomeExpenseData": {
             "isArray": false,
             "indices": [
-              199,
-              200,
               201,
               202,
               203,
@@ -603,94 +579,94 @@
               209,
               210,
               211,
-              212
+              212,
+              213,
+              214
             ]
           },
           "individualProfileOrPreferenceData": {
             "isArray": false,
             "indices": [
-              228,
-              229,
               230,
-              231
+              231,
+              232,
+              233
             ]
           },
           "segmentationData": {
             "isArray": false,
             "indices": [
-              232,
-              233,
               234,
               235,
               236,
               237,
-              238
+              238,
+              239,
+              240
             ]
           },
           "relationshipData": {
             "isArray": true,
             "arrayKey": "relation",
             "indices": [
-              239
+              241
             ]
           },
           "assetData": {
             "isArray": true,
             "arrayKey": "assetType",
             "indices": [
-              240,
-              241,
-              242
+              242,
+              243,
+              244
             ]
           },
           "productPreferenceData": {
             "isArray": true,
             "arrayKey": "productPreference",
             "indices": [
-              313,
-              314,
               315,
               316,
               317,
               318,
               319,
-              320
+              320,
+              321,
+              322
             ]
           },
           "creditBureauPreferenceData": {
             "isArray": true,
             "arrayKey": "creditBureauPreference",
             "indices": [
-              321,
-              322,
               323,
               324,
               325,
               326,
               327,
-              328
+              328,
+              329,
+              330
             ]
           },
           "transactionPlanData": {
             "isArray": true,
             "arrayKey": "transactionPlan",
             "indices": [
-              329,
-              330,
               331,
               332,
               333,
               334,
               335,
-              336
+              336,
+              337,
+              338
             ]
           },
           "otherBankData": {
             "isArray": true,
             "arrayKey": "bankName",
             "indices": [
-              255,
-              256,
               257,
               258,
               259,
@@ -705,15 +681,15 @@
               268,
               269,
               270,
-              271
+              271,
+              272,
+              273
             ]
           },
           "creditCardData": {
             "isArray": true,
             "arrayKey": "cardType",
             "indices": [
-              272,
-              273,
               274,
               275,
               276,
@@ -723,14 +699,14 @@
               280,
               281,
               282,
-              283
+              283,
+              284,
+              285
             ]
           },
           "riskBaselData": {
             "isArray": false,
             "indices": [
-              284,
-              285,
               286,
               287,
               288,
@@ -756,14 +732,14 @@
               308,
               309,
               310,
-              311
+              311,
+              312,
+              313
             ]
           },
           "groupDetailsData": {
             "isArray": false,
             "indices": [
-              341,
-              342,
               343,
               344,
               345,
@@ -771,14 +747,14 @@
               347,
               348,
               349,
-              350
+              350,
+              351,
+              352
             ]
           },
           "coreInterfaceDetailsData": {
             "isArray": false,
             "indices": [
-              351,
-              352,
               353,
               354,
               355,
@@ -786,7 +762,9 @@
               357,
               358,
               359,
-              360
+              360,
+              361,
+              362
             ]
           }
         },
@@ -822,6 +800,16 @@
               "index": 6,
               "type": "text"
             },
+            "nonResidentDate": {
+              "label": "nonResidentDate",
+              "index": 7,
+              "type": "date"
+            },
+            "futureDateForError": {
+              "label": "futureDateForError",
+              "index": 8,
+              "type": "text"
+            },
             "segment": {
               "label": "segment",
               "index": 9,
@@ -835,6 +823,11 @@
             "subSegment": {
               "label": "subSegment",
               "index": 11,
+              "type": "text"
+            },
+            "subSegmentDisplay": {
+              "label": "subSegmentDisplay",
+              "index": 12,
               "type": "text"
             },
             "solId": {
@@ -877,11 +870,6 @@
               "index": 22,
               "type": "text"
             },
-            "baselProfilingRequired": {
-              "label": "Basel Profiling Required",
-              "index": 26,
-              "type": "checkbox"
-            },
             "gender": {
               "label": "Gender",
               "index": 28,
@@ -892,736 +880,388 @@
               "index": 30,
               "type": "text"
             },
-            "minorIndicator": {
-              "label": "Minor Indicator",
-              "index": 33,
-              "type": "checkbox"
-            },
-            "cityOfBirth": {
-              "label": "City of Birth",
+            "cityOfBirthCode": {
+              "label": "cityOfBirthCode",
               "index": 35,
               "type": "select"
             },
-            "seniorCitizenApplicableDate": {
-              "label": "Senior Citizen Applicable Date",
-              "index": 37,
-              "type": "date"
-            },
-            "nonResidentIndicator": {
-              "label": "Non-resident Indicator",
-              "index": 38,
-              "type": "checkbox"
+            "cityOfBirth": {
+              "label": "City of Birth",
+              "index": 36,
+              "type": "select"
             },
             "staffIndicator": {
               "label": "Staff Indicator",
-              "index": 39,
+              "index": 40,
               "type": "checkbox"
+            },
+            "customerTypeCode": {
+              "label": "customerTypeCode",
+              "index": 43,
+              "type": "select"
             },
             "customerType": {
               "label": "Customer Type",
-              "index": 42,
+              "index": 44,
               "type": "select"
             },
             "customerStatus": {
               "label": "Customer Status",
-              "index": 44,
-              "type": "select"
-            },
-            "chargeLevelCode": {
-              "label": "Charge Level Code",
-              "index": 45,
+              "index": 46,
               "type": "select"
             },
             "healthCode": {
               "label": "Health Code",
-              "index": 47,
+              "index": 49,
               "type": "select"
             },
             "priority": {
               "label": "Priority",
-              "index": 48,
+              "index": 50,
               "type": "select"
             },
             "customerSwiftCode": {
               "label": "Customer SWIFT Code",
-              "index": 50,
+              "index": 52,
               "type": "select"
             },
             "bankSwiftCodeIndicator": {
               "label": "Bank SWIFT Code Indicator",
-              "index": 51,
+              "index": 53,
               "type": "checkbox"
             },
             "customerRating": {
               "label": "Customer Rating",
-              "index": 53,
+              "index": 55,
               "type": "select"
             },
             "sector": {
               "label": "Sector",
-              "index": 55,
+              "index": 57,
               "type": "select"
             },
             "subSectorCode": {
               "label": "subSectorCode",
-              "index": 56,
+              "index": 58,
               "type": "select"
             },
             "subSector": {
               "label": "Sub-sector",
-              "index": 57,
+              "index": 59,
               "type": "select"
             },
             "availedTradeServices": {
               "label": "Availed Trade Services",
-              "index": 58,
+              "index": 60,
               "type": "text"
             },
             "riskRating": {
               "label": "Risk Rating",
-              "index": 63,
+              "index": 65,
               "type": "select"
-            },
-            "submitForKyc": {
-              "label": "Submit For KYC",
-              "index": 66,
-              "type": "checkbox"
             },
             "assetClassification": {
               "label": "Asset Classification Control",
-              "index": 69,
+              "index": 71,
               "type": "text"
             },
             "fcptExemption": {
               "label": "FCPT Exemption",
-              "index": 70,
+              "index": 72,
               "type": "checkbox"
             },
             "preferredCalendar": {
               "label": "Preferred Calendar",
-              "index": 72,
+              "index": 74,
               "type": "checkbox"
             },
             "baseCcy": {
               "label": "Base CCY",
-              "index": 73,
+              "index": 75,
               "type": "text"
             },
             "preferredCommunicationChannel": {
               "label": "Preferred Communication Channel",
-              "index": 74,
-              "type": "checkbox"
-            },
-            "purgeAllowed": {
-              "label": "Purge Allowed",
-              "index": 75,
+              "index": 76,
               "type": "checkbox"
             },
             "enableCrmAlerts": {
               "label": "Enable CRM Alerts",
-              "index": 77,
-              "type": "checkbox"
-            },
-            "enableEBanking": {
-              "label": "Enable E-Banking",
-              "index": 78,
+              "index": 79,
               "type": "checkbox"
             },
             "secondaryRelationshipManagerId": {
               "label": "Secondary Relationship Manager ID",
-              "index": 82,
+              "index": 84,
               "type": "text"
             },
             "relationshipStartDate": {
               "label": "Relationship Start Date",
-              "index": 83,
+              "index": 85,
               "type": "date"
             }
           },
           "contactData": {
             "preferredAddressType": {
               "label": "preferredAddressType",
-              "index": 111,
+              "index": 113,
               "type": "select"
             },
             "addressType": {
               "label": "addressType",
-              "index": 112,
+              "index": 114,
               "type": "select"
             },
             "addressLabel": {
               "label": "addressLabel",
-              "index": 113,
+              "index": 115,
               "type": "text"
             },
             "startDate": {
               "label": "startDate",
-              "index": 114,
+              "index": 116,
               "type": "date"
             },
             "streetNo": {
               "label": "streetNo",
-              "index": 115,
+              "index": 117,
               "type": "text"
             },
             "streetName": {
               "label": "streetName",
-              "index": 116,
+              "index": 118,
               "type": "text"
             },
             "houseNo": {
               "label": "houseNo",
-              "index": 117,
+              "index": 119,
               "type": "text"
             },
             "buildingLevel": {
               "label": "buildingLevel",
-              "index": 119,
+              "index": 121,
               "type": "text"
             },
             "zip": {
               "label": "zip",
-              "index": 122,
+              "index": 124,
               "type": "text"
             },
             "addressLine1": {
               "label": "addressLine1",
-              "index": 123,
+              "index": 125,
               "type": "text"
             },
             "city": {
               "label": "city",
-              "index": 124,
+              "index": 126,
               "type": "select"
             },
             "state": {
               "label": "state",
-              "index": 125,
+              "index": 127,
               "type": "select"
             },
             "country": {
               "label": "country",
-              "index": 126,
+              "index": 128,
               "type": "select"
             },
             "preferredContactNoType": {
               "label": "preferredContactNoType",
-              "index": 127,
+              "index": 129,
               "type": "select"
             },
             "preferredEmailIdType": {
               "label": "preferredEmailIdType",
-              "index": 128,
+              "index": 130,
               "type": "select"
             },
             "preferredMobileTypeForAlerts": {
               "label": "preferredMobileTypeForAlerts",
-              "index": 129,
+              "index": 131,
               "type": "text"
             },
             "phoneType": {
               "label": "phoneType",
-              "index": 130,
+              "index": 132,
               "type": "select"
             },
             "countryCode": {
               "label": "countryCode",
-              "index": 131,
+              "index": 133,
               "type": "select"
             },
             "areaCode": {
               "label": "areaCode",
-              "index": 132,
+              "index": 134,
               "type": "select"
             },
             "phoneNumber": {
               "label": "phoneNumber",
-              "index": 133,
+              "index": 135,
               "type": "text"
             },
             "emailType": {
               "label": "emailType",
-              "index": 134,
+              "index": 136,
               "type": "select"
             },
             "email": {
               "label": "email",
-              "index": 135,
+              "index": 137,
               "type": "text"
             }
           },
           "documents": {
             "documentType": {
               "label": "documentType",
-              "index": 136,
+              "index": 138,
               "type": "select"
             },
             "documentCode": {
               "label": "documentCode",
-              "index": 137,
+              "index": 139,
               "type": "select"
             },
             "uniqueId": {
               "label": "uniqueId",
-              "index": 138,
+              "index": 140,
               "type": "text"
             },
             "placeOfIssue": {
               "label": "placeOfIssue",
-              "index": 139,
+              "index": 141,
               "type": "text"
-            },
-            "mandatoryDocument": {
-              "label": "Mandatory Document",
-              "index": 144,
-              "type": "text"
-            },
-            "countryOfIssue": {
-              "label": "Country of Issue",
-              "index": 145,
-              "type": "select"
             },
             "issueDate": {
               "label": "issueDate",
-              "index": 147,
+              "index": 149,
               "type": "date"
+            },
+            "expiryDate": {
+              "label": "expiryDate",
+              "index": 150,
+              "type": "date"
+            },
+            "receivedOn": {
+              "label": "receivedOn",
+              "index": 152,
+              "type": "text"
             },
             "isPreferred": {
               "label": "isPreferred",
-              "index": 151,
+              "index": 153,
               "type": "checkbox"
             }
           },
           "currencies": {
             "ccy": {
               "label": "ccy",
-              "index": 152,
+              "index": 154,
               "type": "text"
             },
             "creditDiscountPcnt": {
               "label": "creditDiscountPcnt",
-              "index": 153,
+              "index": 155,
               "type": "number"
             },
             "debitDiscountPcnt": {
               "label": "debitDiscountPcnt",
-              "index": 154,
+              "index": 156,
               "type": "number"
             },
             "withholdingTaxPcnt": {
               "label": "withholdingTaxPcnt",
-              "index": 155,
+              "index": 157,
               "type": "number"
             },
             "withholdingTaxFloorLimit": {
               "label": "withholdingTaxFloorLimit",
-              "index": 156,
+              "index": 158,
               "type": "text"
             },
             "preferentialExpiryDate": {
               "label": "preferentialExpiryDate",
-              "index": 157,
+              "index": 159,
               "type": "date"
             }
           },
-          "taxCertificationData": {
-            "foreignACTaxReportingRequired": {
-              "label": "Foreign A/c. Tax Reporting Required",
-              "index": 158,
-              "type": "select"
-            },
-            "foreignTaxReportingStatus": {
-              "label": "Foreign Tax Reporting Status",
-              "index": 159,
-              "type": "select"
-            },
-            "foreignTaxReportingCountry": {
-              "label": "Foreign Tax Reporting Country",
-              "index": 160,
-              "type": "lov"
-            }
-          },
+          "taxCertificationData": {},
           "demographicData": {
             "nationality": {
               "label": "nationality",
-              "index": 161,
+              "index": 163,
               "type": "select"
             },
             "nationalityDisplay": {
               "label": "nationalityDisplay",
-              "index": 162,
+              "index": 164,
               "type": "text"
             },
             "maritalStatus": {
-              "label": "maritalStatus",
-              "index": 163,
+              "label": "Marital Status",
+              "index": 165,
               "type": "select"
             },
             "countryOfBirth": {
               "label": "countryOfBirth",
-              "index": 164,
+              "index": 166,
               "type": "text"
             },
             "countryOfBirthDisplay": {
               "label": "countryOfBirthDisplay",
-              "index": 165,
-              "type": "text"
-            },
-            "nonResidentCountryType": {
-              "label": "Non-resident Country Type",
-              "index": 166,
-              "type": "select"
-            },
-            "mailingPreferred": {
-              "label": "Mailing Preferred",
               "index": 167,
-              "type": "checkbox"
-            },
-            "holdMailIndicator": {
-              "label": "Hold Mail Indicator",
-              "index": 168,
-              "type": "checkbox"
-            },
-            "emailingPreferred": {
-              "label": "Emailing Preferred",
-              "index": 169,
-              "type": "checkbox"
-            },
-            "totalFundBase": {
-              "label": "Total Fund Base",
-              "index": 170,
               "type": "text"
-            },
-            "otherLimits": {
-              "label": "Other Limits",
-              "index": 171,
-              "type": "text"
-            },
-            "shareholderIndicator": {
-              "label": "Shareholder Indicator",
-              "index": 172,
-              "type": "select"
-            },
-            "taxRateTableCode": {
-              "label": "Tax Rate Table Code",
-              "index": 173,
-              "type": "number"
-            },
-            "residingSince": {
-              "label": "Residing Since",
-              "index": 174,
-              "type": "date"
-            },
-            "nonResidentsRelative": {
-              "label": "Non-resident's  Relative",
-              "index": 175,
-              "type": "text"
-            },
-            "netWorth": {
-              "label": "Net Worth",
-              "index": 177,
-              "type": "number"
-            },
-            "deposits": {
-              "label": "Deposits",
-              "index": 178,
-              "type": "number"
-            },
-            "availableChannels": {
-              "label": "Available Channels",
-              "index": 179,
-              "type": "multiselect"
             }
           },
-          "qualificationData": {
-            "qualification": {
-              "label": "Qualification",
-              "index": 180,
-              "type": "select"
-            },
-            "graduationDay": {
-              "label": "Graduation Day",
-              "index": 181,
-              "type": "date"
-            },
-            "instituteOrUniversity": {
-              "label": "Institute or University",
-              "index": 182,
-              "type": "text"
-            },
-            "mainSubject": {
-              "label": "Main Subject",
-              "index": 183,
-              "type": "select"
-            },
-            "marksObtained": {
-              "label": "Marks Obtained",
-              "index": 184,
-              "type": "number"
-            },
-            "marksObtainedPcnt": {
-              "label": "Marks Obtained (Pcnt.)",
-              "index": 185,
-              "type": "number"
-            },
-            "classObtained": {
-              "label": "Class Obtained",
-              "index": 186,
-              "type": "select"
-            }
-          },
-          "employmentData": {
-            "employmentType": {
-              "label": "Employement Type(Employment Details)",
-              "index": 187,
-              "type": "select"
-            },
-            "incomeType": {
-              "label": "Nature of Income",
-              "index": 188,
-              "type": "select"
-            },
-            "incomeFrequency": {
-              "label": "Income Frequency",
-              "index": 189,
-              "type": "number"
-            },
-            "bankRelationType": {
-              "label": "Bank Relation Type",
-              "index": 190,
-              "type": "select"
-            },
-            "pensioner": {
-              "label": "Pensioner",
-              "index": 192,
-              "type": "text"
-            },
-            "employeeDesignation": {
-              "label": "Employee Designation",
-              "index": 193,
-              "type": "text"
-            },
-            "paymentMode": {
-              "label": "Payment Mode",
-              "index": 195,
-              "type": "select"
-            },
-            "industryType": {
-              "label": "Industry Type",
-              "index": 198,
-              "type": "select"
-            }
-          },
+          "qualificationData": {},
+          "employmentData": {},
           "incomeExpenseData": {
             "currency": {
               "label": "currency",
-              "index": 199,
+              "index": 201,
               "type": "text"
-            },
-            "employmentType": {
-              "label": "Employment Type( Income and Expense Details)",
-              "index": 200,
-              "type": "number"
-            },
-            "monthlyHouseholdExpenses": {
-              "label": "Monthly Household Expenses",
-              "index": 203,
-              "type": "number"
-            },
-            "monthlyLoanPayment": {
-              "label": "Monthly Loan Payment",
-              "index": 204,
-              "type": "text"
-            },
-            "monthlyLoanPaymentToBank": {
-              "label": "Monthly Loan Payment to Bank",
-              "index": 205,
-              "type": "text"
-            },
-            "monthlyThirdPartyLoanAmt": {
-              "label": "Monthly Third Party Loan Amt.",
-              "index": 206,
-              "type": "number"
-            },
-            "monthlyExpenseCommitments": {
-              "label": "Monthly Expense Commitments",
-              "index": 207,
-              "type": "number"
-            },
-            "otherMonthlyExpenses": {
-              "label": "Other Monthly Expenses",
-              "index": 208,
-              "type": "number"
-            },
-            "totalMonthlyDebtServiceAmt": {
-              "label": "Total Monthly Debt Service Amt.",
-              "index": 209,
-              "type": "number"
-            },
-            "totalMonthlyExpenses": {
-              "label": "Total Monthly Expenses",
-              "index": 210,
-              "type": "number"
             },
             "grossIncome": {
               "label": "grossIncome",
-              "index": 211,
+              "index": 213,
+              "type": "number"
+            },
+            "annualOperatingExpense": {
+              "label": "annualOperatingExpense",
+              "index": 214,
               "type": "number"
             }
           },
-          "individualProfileOrPreferenceData": {
-            "riskFactors": {
-              "label": "Risk Factors",
-              "index": 228,
-              "type": "text"
-            },
-            "behaviouralScore": {
-              "label": "Behavioural Score",
-              "index": 229,
-              "type": "number"
-            },
-            "hobbies": {
-              "label": "Hobbies",
-              "index": 230,
-              "type": "text"
-            },
-            "lifeCycleStage": {
-              "label": "Life Cycle Stage",
-              "index": 231,
-              "type": "text"
-            }
-          },
-          "segmentationData": {
-            "enableSegmentation": {
-              "label": "Enable Segmentation",
-              "index": 232,
-              "type": "checkbox"
-            },
-            "preferentialRelationshipDiscount1": {
-              "label": "Preferential Relationship Discount 1",
-              "index": 233,
-              "type": "text"
-            },
-            "preferentialRelationshipDiscount2": {
-              "label": "Preferential Relationship Discount 2",
-              "index": 234,
-              "type": "text"
-            },
-            "preferentialRelationshipDiscountPcnt1": {
-              "label": "Preferential Relationship Discount Pcnt. 1",
-              "index": 235,
-              "type": "number"
-            },
-            "preferentialRelationshipDiscountPcnt2": {
-              "label": "Preferential Relationship Discount Pcnt. 2",
-              "index": 236,
-              "type": "number"
-            },
-            "userFlag1": {
-              "label": "User Flag 1",
-              "index": 237,
-              "type": "checkbox"
-            },
-            "userFlag2": {
-              "label": "User Flag 2",
-              "index": 238,
-              "type": "checkbox"
-            }
-          },
+          "individualProfileOrPreferenceData": {},
+          "segmentationData": {},
           "relationshipData": {},
-          "assetData": {
-            "assetType": {
-              "label": "Asset Type",
-              "index": 240,
-              "type": "select"
-            },
-            "typeOfProperty": {
-              "label": "Type of property",
-              "index": 241,
-              "type": "select"
-            },
-            "financingMode": {
-              "label": "Financing Mode",
-              "index": 242,
-              "type": "select"
-            }
-          },
+          "assetData": {},
           "productPreferenceData": {},
           "creditBureauPreferenceData": {},
           "transactionPlanData": {},
-          "otherBankData": {
-            "bankName": {
-              "label": "Bank Name",
-              "index": 255,
-              "type": "text"
-            },
-            "branchName": {
-              "label": "Branch Name",
-              "index": 256,
-              "type": "text"
-            },
-            "productCategory": {
-              "label": "Product Category",
-              "index": 257,
-              "type": "select"
-            },
-            "accountId": {
-              "label": "A/c. ID",
-              "index": 258,
-              "type": "text"
-            },
-            "channel": {
-              "label": "Channel",
-              "index": 259,
-              "type": "select"
-            }
-          },
-          "creditCardData": {
-            "franchise": {
-              "label": "Franchise",
-              "index": 272,
-              "type": "text"
-            },
-            "bankName": {
-              "label": "Bank Name",
-              "index": 273,
-              "type": "text"
-            },
-            "cardType": {
-              "label": "Card Type",
-              "index": 274,
-              "type": "select"
-            },
-            "creditCardNo": {
-              "label": "Credit Card No.",
-              "index": 275,
-              "type": "text"
-            }
-          },
+          "otherBankData": {},
+          "creditCardData": {},
           "riskBaselData": {},
           "groupDetailsData": {},
           "coreInterfaceDetailsData": {}
         },
         "unmapped": [
           {
-            "index": 92,
+            "index": 94,
             "header": "Access Owner Group",
             "value": "Genral Banking"
           },
           {
-            "index": 93,
+            "index": 95,
             "header": "Access Owner Segment",
             "value": "Preferential Banking"
           },
           {
-            "index": 94,
+            "index": 96,
             "header": "Access Owner Business Center",
             "value": "BC1"
-          },
-          {
-            "index": 227,
-            "header": "Title",
-            "value": "MR"
           }
         ]
       }

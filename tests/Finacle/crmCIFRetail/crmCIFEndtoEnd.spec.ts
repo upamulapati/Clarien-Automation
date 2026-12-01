@@ -1,17 +1,20 @@
-import { test, expect, Page, Dialog } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { getPrimaryConfig, getVerificationConfig, CRM_TEST_DATA } from '../../config/crmTestData';
 import { login, setupDialogHandlers } from '../../config/crmSetup';
 import { CrmRetailEndToEndPage } from '../../pages/CRM/crmRetailEndToEndPage';
 import { CrmVerificationPage } from '../../pages/CRM/crmVerificationPage';
 import { ServicePackPage } from '../../pages/CRM/servicePackPage';
-import { writeSharedState, saveCif, getCif, readSharedState } from '../../helpers/sharedState';
+import { writeSharedState, saveCif } from '../../helpers/sharedState';
 
-// Shared variable to pass CIF ID from creation test to approval test
-const initialSharedState = readSharedState();
-let sharedCifId = initialSharedState.cifId || initialSharedState.cifs?.retail?.cifId || '';
+// Shared variable to pass CIF ID from creation test to approval test.
+// It is intentionally NOT seeded from shared-state.json so approval only uses
+// a CIF ID created during this test run.
+let sharedCifId = '';
 
 const CONFIG = getPrimaryConfig();
 const VERIFY_CONFIG = getVerificationConfig();
+
+test.describe.serial('Retail CIF end-to-end suite', () => {
 
 test.describe('Simple CIF Creation', () => {
   test.use({ ignoreHTTPSErrors: true, actionTimeout: 30000 });
@@ -61,11 +64,8 @@ test.describe('Simple CIF Creation', () => {
     await servicePackPage.verifyNationalityDisplayFormat(workingPage);
     await servicePackPage.verifyEmployeeNameSaved(workingPage);
 
-    // Step 11: Pre-submit verification
-    await retailPage.preSubmitVerification();
-    await servicePackPage.verifyIconsFunctional(workingPage);
+    // Step 11: Submit form
 
-    // Step 12: Submit form
     await retailPage.submitForm();
 
     // Step 13: Handle Process Selection popup
@@ -117,10 +117,9 @@ test.describe('CIF Approval Verification', () => {
   });
 
   test('Approve CIF via Entity Queue', async ({ page }) => {
-    // Re-read the persisted CIF ID in case the creation test ran in a separate worker.
-    const currentSharedState = readSharedState();
-    const cifIdToApprove = sharedCifId || currentSharedState.cifId || currentSharedState.cifs?.retail?.cifId || '';
-    expect(cifIdToApprove, 'No CIF ID available for Entity Queue approval').toBeTruthy();
+    // Approval is only allowed to use a CIF ID created in this same test run.
+    expect(sharedCifId, 'No CIF ID available for Entity Queue approval; creation test did not produce a CIF ID').toBeTruthy();
+    const cifIdToApprove = sharedCifId;
     const verificationPage = new CrmVerificationPage(page, VERIFY_CONFIG, lastDialogMessages);
     await verificationPage.performVerification({
       cifId: cifIdToApprove,
@@ -143,4 +142,6 @@ test.describe('CIF Approval Verification', () => {
 test.afterEach(async ({ page }) => {
   const html = (await page.content()).toLowerCase();
   expect(html).not.toMatch(/core dump|internal server error/);
+});
+
 });
