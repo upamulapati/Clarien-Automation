@@ -1,4 +1,4 @@
-import { Page, Locator, FrameLocator, Frame, Dialog } from '@playwright/test';
+import { Page, Locator, FrameLocator, Frame, Dialog, expect } from '@playwright/test';
 import { captureEvidence, gatherPageInputData } from '../../helpers/evidence';
 
 interface AccountData {
@@ -36,10 +36,32 @@ export class AccountPage {
   protected capturedDialogMessages: string[] = [];
   protected capturedPopupMessage: string | null = null;
   protected capturedAccountNumber: string | null = null;
+  private dialogHandlerSet = false;
 
   constructor(page: Page, lastDialogMessages?: string[]) {
     this.page = page;
     this.loginFrame = page.frameLocator('iframe[name="loginFrame"]');
+  }
+
+  private resetDialogCapture(): void {
+    this.capturedDialogMessages = [];
+    this.capturedPopupMessage = null;
+  }
+
+  private setupDialogHandler(): void {
+    if (this.dialogHandlerSet) return;
+    this.dialogHandlerSet = true;
+    this.page.on('dialog', async (dialog) => {
+      const msg = dialog.message();
+      const type = dialog.type();
+      this.capturedDialogMessages.push(`[${type}] ${msg}`);
+      console.log(`HTM dialog [${type}]: ${msg}`);
+      try {
+        await dialog.accept();
+      } catch {
+        try { await dialog.dismiss(); } catch {}
+      }
+    });
   }
 
   private evidenceCounter = 0;
@@ -2689,7 +2711,7 @@ export class AccountPage {
       `button:has-text("${label}")`,
     ].join(', ');
     try {
-      const btn = finwFrame.locator(selectors).first();
+      const btn = finwFrame.locator(selectors).filter({ hasNotText: /background/i }).first();
       if (await btn.count() > 0 && await btn.isVisible().catch(() => false)) {
         await btn.scrollIntoViewIfNeeded();
         await btn.click({ timeout: 15000 });
@@ -2703,7 +2725,9 @@ export class AccountPage {
           const elements = Array.from(document.querySelectorAll(tag)) as HTMLElement[];
           const el = elements.find(e => {
             const v = (e.getAttribute('value') || e.getAttribute('alt') || e.getAttribute('title') || e.textContent || '').trim().toLowerCase();
-            return v === buttonLabel.toLowerCase() || v.includes(buttonLabel.toLowerCase());
+            const labelLo = buttonLabel.toLowerCase();
+            if (v.includes('background')) return false;
+            return v === labelLo || (labelLo !== '' && v.includes(labelLo));
           });
           if (el) {
             (el as HTMLElement).click();
@@ -2789,18 +2813,197 @@ export class AccountPage {
     if (!chargeEventId || chargeEventId.trim() === '') {
       return;
     }
+    const value = chargeEventId.trim();
     try {
-      const finwFrame = this.getFinwFrame();
-      const input = finwFrame.locator('#chrgEventId, input[name="tm.chrgEventId"]').first();
-      if (await input.count() === 0 || !(await input.isVisible().catch(() => false)) || !(await input.isEnabled().catch(() => false))) {
-        return;
+      let filled = false;
+
+      // 1. Try the visible/hidden field by its label. fillByLabel also updates
+      // the hidden backend counterpart when the display input ends with _ui.
+      const labels = ['Charge Event ID', 'Charge Event Id', 'Chrg Event ID', 'ChargeEventID'];
+      for (const label of labels) {
+        if (await this.fillByLabel(label, value).catch(() => false)) {
+          filled = true;
+          break;
+        }
       }
-      await input.fill(chargeEventId);
-      await input.press('Tab').catch(() => {});
-      await this.page.waitForTimeout(500);
-      console.log(`Set Charge Event ID = ${chargeEventId}`);
+
+      // 2. Direct id/name fallback: set every matching backend or display input.
+      const finwFrame = this.getFinwFrame();
+      const selectors = [
+        '#chrgEventId',
+        '#chrgEventId_ui',
+        'input[name="tm.chrgEventId"]',
+        'input[name="chrgEventId"]',
+        'input[id*="chrgEventId" i]',
+        'input[name*="chrgEventId" i]',
+        'input[id*="chargeEventId" i]',
+        'input[name*="chargeEventId" i]',
+      ];
+
+      for (const selector of selectors) {
+        const input = finwFrame.locator(selector).first();
+        if ((await input.count()) === 0) continue;
+
+        // Sync both display and hidden input values via JS.
+        await input.evaluate((el, val) => {
+          const target = el as HTMLInputElement;
+          target.value = String(val);
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+
+          // If this is the _ui display, also update the hidden backend input.
+          if (target.id && target.id.endsWith('_ui')) {
+            const baseId = target.id.replace(/_ui$/, '');
+            const hiddenById = document.querySelector(`input[id="${baseId}"]`) as HTMLInputElement | null;
+            if (hiddenById) {
+              hiddenById.value = String(val);
+              hiddenById.dispatchEvent(new Event('input', { bubbles: true }));
+              hiddenById.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+
+          // If this is the hidden backend, also update a _ui display sibling if present.
+          if (target.id && !target.id.endsWith('_ui')) {
+            const displayById = document.querySelector(`input[id="${target.id}_ui"]`) as HTMLInputElement | null;
+            if (displayById) {
+              displayById.value = String(val);
+              displayById.dispatchEvent(new Event('input', { bubbles: true }));
+              displayById.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            const displayByName = document.querySelector(`input[name="${target.name}_ui"]`) as HTMLInputElement | null;
+            if (displayByName) {
+              displayByName.value = String(val);
+              displayByName.dispatchEvent(new Event('input', { bubbles: true }));
+              displayByName.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+        }, value);
+
+        // For visible/enabled inputs, also do a real fill + Tab so Finacle on-blur runs.
+        if (await input.isVisible().catch(() => false) && await input.isEnabled().catch(() => false)) {
+          await input.fill(value);
+          await input.press('Tab').catch(() => {});
+          await this.page.waitForTimeout(500);
+        }
+
+        filled = true;
+        // Keep syncing all matching selectors (some pages have both display and hidden fields).
+      }
+
+      if (filled) {
+        console.log(`Set Charge Event ID = ${value}`);
+      } else {
+        console.log(`Could not set Charge Event ID = ${value}`);
+      }
     } catch (e) {
       console.log(`Could not enter HTM Charge Event ID: ${e}`);
+    }
+  }
+
+  // Synchronises any "Actual" charge collection inputs on the current page so
+  // they match the corresponding "Calculated" amount. This is required to avoid
+  // BQ5 validation failures during HTM Post.
+  async syncHtmChargeAmounts(target: Page | Frame = this.page): Promise<number> {
+    try {
+      const count = await target.evaluate(() => {
+        let updated = 0;
+        const tables = Array.from(document.querySelectorAll('table'));
+        for (const table of tables) {
+          const headerRow = table.querySelector('tr');
+          if (!headerRow) continue;
+          const headerCells = Array.from(headerRow.querySelectorAll('th, td'));
+          const headers = headerCells.map((c) => (c.textContent || '').trim());
+          const calcIdx = headers.findIndex((h) => /Calculated\s*Amt\.?/i.test(h));
+          const actualIdx = headers.findIndex((h) => /Actual\s*Amt\.?/i.test(h));
+          if (calcIdx === -1 || actualIdx === -1) continue;
+
+          const dataRows = Array.from(table.querySelectorAll('tr')).slice(1);
+          for (const row of dataRows) {
+            const cells = Array.from(row.querySelectorAll('td, th'));
+            if (cells.length <= Math.max(calcIdx, actualIdx)) continue;
+            const calcCell = cells[calcIdx];
+            const actualCell = cells[actualIdx];
+            const calcText = calcCell.textContent || '';
+            const calcMatch = calcText.match(/[\d,]+\.\d{2}/);
+            if (!calcMatch) continue;
+            const value = calcMatch[0].replace(/,/g, '');
+
+            let input = actualCell.querySelector('input[type="text"], input[type="number"], input:not([type])') as HTMLInputElement | null;
+            if (!input && actualCell.nextElementSibling) {
+              input = actualCell.nextElementSibling.querySelector('input') as HTMLInputElement | null;
+            }
+            if (!input) {
+              const rowInputs = Array.from(row.querySelectorAll('input[type="text"], input[type="number"], input:not([type])')) as HTMLInputElement[];
+              input = rowInputs.find((i) => /actual|collection|charge/i.test(i.name + i.id + (i.getAttribute('title') || '') + (i.placeholder || ''))) || rowInputs[0];
+            }
+            if (input) {
+              input.value = value;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+              input.dispatchEvent(new Event('change', { bubbles: true }));
+              input.blur();
+              updated++;
+            }
+          }
+        }
+        return updated;
+      });
+      if (count > 0) {
+        console.log(`Synced ${count} charge actual amount(s) to calculated values`);
+      }
+      return count;
+    } catch (e) {
+      console.log(`Could not sync HTM charge amounts: ${e}`);
+      return 0;
+    }
+  }
+
+  // Opens the HTM "Modify Fee" popup (if present), synchronises the charge
+  // collection amounts, and submits the popup so Post can proceed.
+  async handleHtmModifyFee(): Promise<void> {
+    try {
+      const finwFrame = this.getFinwFrame();
+      const link = finwFrame.locator('a:has-text("Modify Fee"), a[href*="fnForwardToChrgDtl"]').first();
+      if ((await link.count()) === 0 || !(await link.isVisible().catch(() => false))) {
+        return;
+      }
+
+      console.log('Opening Modify Fee popup...');
+      let popup: Page | null = null;
+      try {
+        [popup] = await Promise.all([
+          this.page.waitForEvent('popup', { timeout: 8000 }),
+          link.click(),
+        ]);
+      } catch {
+        console.log('No popup detected; charges screen may have loaded in the current page');
+      }
+
+      const target = popup || this.page;
+      await target.waitForTimeout(3000);
+
+      await this.syncHtmChargeAmounts(target);
+
+      const submitBtn = target.locator('input[type="button"][value="Submit" i], input[type="button"][value="OK" i], input[type="button"][value="Save" i], input[type="submit"], button:has-text("Submit"), button:has-text("OK")').first();
+      const canClickBtn = (await submitBtn.count()) > 0 && (await submitBtn.isVisible().catch(() => false));
+      if (canClickBtn) {
+        await submitBtn.click();
+      } else {
+        await target.evaluate(() => {
+          const btn = Array.from(document.querySelectorAll('input[type="button"], input[type="submit"], button')).find((e) =>
+            /submit|ok|save/i.test((e as HTMLInputElement).value || e.textContent || '')
+          ) as HTMLElement | undefined;
+          btn?.click();
+        });
+      }
+
+      if (popup) {
+        await popup.waitForEvent('close', { timeout: 10000 }).catch(() => {});
+        if (!popup.isClosed()) await popup.close().catch(() => {});
+      } else {
+        await this.page.waitForTimeout(3000);
+      }
+    } catch (e) {
+      console.log(`Could not handle HTM Modify Fee popup: ${e}`);
     }
   }
 
@@ -2812,28 +3015,256 @@ export class AccountPage {
 
   async clickHtmAdd() {
     try {
-      await this.htmAddButton.click();
-      await this.page.waitForTimeout(5000);
-      console.log('Clicked HTM Add button (waited 5s for form reset)');
+      const finwFrame = this.getFinwFrame();
+      // Prefer the topmost visible main-form "Add" button (exact value, not sub-form "Add Row" etc.).
+      const buttons = await finwFrame.locator('input[type="button"], input[type="submit"], button, a, input[type="image"]').evaluateAll((els: HTMLElement[]) =>
+        els
+          .map((el, i) => ({
+            i,
+            tag: el.tagName,
+            type: (el as HTMLInputElement).type,
+            value: (el.getAttribute('value') || el.getAttribute('alt') || el.getAttribute('title') || el.textContent || '').trim(),
+            id: el.id,
+            name: (el as HTMLInputElement).name || '',
+            visible: el.offsetParent !== null && !((el as any).disabled),
+            top: el.getBoundingClientRect().top,
+            left: el.getBoundingClientRect().left,
+          }))
+          .filter((info) => info.visible && /^Add$/i.test(info.value))
+          .sort((a, b) => a.top - b.top || a.left - b.left)
+      );
+      console.log('Visible HTM Add buttons (topmost first):', JSON.stringify(buttons));
+
+      let clicked = false;
+      const clickTargets: string[] = [];
+      if (buttons.length > 0) {
+        // The main HTM Add action button is the topmost visible one (usually top-left action bar).
+        const target = buttons[0];
+        clickTargets.push(`${target.tag}#${target.id || target.i} value="${target.value}"`);
+        const locators: any[] = [];
+        if (target.id) locators.push(finwFrame.locator(`#${target.id}`));
+        if (target.tag.toLowerCase() === 'input' && (target.type === 'button' || target.type === 'submit' || target.type === 'image')) {
+          locators.push(finwFrame.locator(`input[type="${target.type}"][value="${target.value}" i]`).first());
+        } else {
+          locators.push(finwFrame.locator(`${target.tag.toLowerCase()}:has-text("${target.value}")`).first());
+        }
+        for (const locator of locators) {
+          try {
+            if (await locator.count() > 0 && await locator.isVisible().catch(() => false)) {
+              await locator.scrollIntoViewIfNeeded();
+              await locator.click({ timeout: 15000 });
+              clicked = true;
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      if (!clicked) {
+        // Fallback to the generic Add button and force a click if covered.
+        const fallbackBtn = finwFrame.locator(
+          'input[type="button"][value="Add" i], input[type="submit"][value="Add" i], button:has-text("Add"), a:has-text("Add")'
+        ).first();
+        if (await fallbackBtn.count() > 0 && await fallbackBtn.isVisible().catch(() => false)) {
+          await fallbackBtn.scrollIntoViewIfNeeded();
+          await fallbackBtn.click({ timeout: 15000, force: true });
+          clicked = true;
+          clickTargets.push('fallback first Add');
+        }
+      }
+
+      console.log(`Clicked HTM Add button targets: ${clickTargets.join(', ')}, clicked=${clicked}`);
+
+      // Wait for the part transaction to be committed and check for any validation messages.
+      await this.page.waitForTimeout(3000);
+      if (await this.checkHtmError()) {
+        throw new Error('HTM Add produced an error/validation message');
+      }
+
+      // Verify the form was reset (debit account should no longer be in the account field).
+      const acctField = finwFrame.locator('#acctId, input[name="acctId"], input[name="tm.acctId"]').first();
+      try {
+        await acctField.waitFor({ state: 'visible', timeout: 10000 });
+        const acctValue = await acctField.inputValue().catch(() => '');
+        if (acctValue && acctValue.trim() !== '') {
+          console.log(`Warning: account field still populated after Add: ${acctValue}; will retry Add click once`);
+          const retryBtn = finwFrame.locator(
+            'input[type="button"][value="Add" i], input[type="submit"][value="Add" i], button:has-text("Add"), a:has-text("Add")'
+          ).first();
+          if (await retryBtn.count() > 0) {
+            await retryBtn.scrollIntoViewIfNeeded();
+            await retryBtn.click({ force: true });
+            await this.page.waitForTimeout(3000);
+            if (await this.checkHtmError()) {
+              throw new Error('HTM Add retry produced an error/validation message');
+            }
+          }
+        } else {
+          console.log('Account field cleared after Add - part transaction committed');
+        }
+      } catch {}
+
+      console.log('Clicked HTM Add button and verified form reset');
     } catch (e) {
-      console.log(`Could not click HTM Add button, skipping: ${e}`);
+      console.log(`Could not click HTM Add button: ${e}`);
+      throw e;
     }
   }
 
+  private async clickExactButton(label: string, ids: string[], values: string[]): Promise<void> {
+    const finwFrame = this.getFinwFrame();
+    for (const id of ids) {
+      const byId = finwFrame.locator(`#${id}`).first();
+      if ((await byId.count() > 0) && (await byId.isVisible().catch(() => false))) {
+        await byId.scrollIntoViewIfNeeded();
+        await byId.click({ timeout: 15000 });
+        await this.page.waitForTimeout(3000);
+        console.log(`Clicked ${label} button (#${id})`);
+        return;
+      }
+    }
+    const valueSelector = values.map((v) => `input[type="button"][value="${v}" i], input[type="submit"][value="${v}" i]`).join(', ');
+    if (valueSelector) {
+      const byValue = finwFrame.locator(valueSelector).first();
+      if ((await byValue.count() > 0) && (await byValue.isVisible().catch(() => false))) {
+        await byValue.scrollIntoViewIfNeeded();
+        await byValue.click({ timeout: 15000 });
+        await this.page.waitForTimeout(3000);
+        console.log(`Clicked ${label} button by value`);
+        return;
+      }
+    }
+    await this.htmClickButton(label);
+  }
+
   async clickHtmPost() {
-    await this.htmClickButton('Post');
+    const finwFrame = this.getFinwFrame();
+    const post = finwFrame.locator('#Post').first();
+    if ((await post.count() > 0) && (await post.isVisible().catch(() => false))) {
+      await post.evaluate((el: HTMLElement) => {
+        (el as HTMLInputElement).click?.();
+      });
+      await this.page.waitForTimeout(3000);
+      console.log('Clicked Post button (#Post) via element.click()');
+      return;
+    }
+    await this.clickExactButton('Post', ['Post'], ['Post']);
   }
 
   async clickHtmPostByPartTransaction() {
-    await this.htmClickButton('Post by Part Transaction');
+    await this.clickExactButton('Post by Part Transaction', ['PostByPartTransaction'], ['Post by Part Transaction']);
   }
 
   async clickHtmSave() {
-    await this.htmClickButton('Save');
+    await this.clickExactButton('Save', ['Save'], ['Save']);
   }
 
   async clickHtmGo() {
     await this.htmClickButton('Go');
+  }
+
+  async clickHtmBack(): Promise<void> {
+    await this.clickExactButton('Back', ['Back'], ['Back']);
+  }
+
+  async clickHtmListAllGo(): Promise<void> {
+    const finwFrame = this.getFinwFrame();
+
+    // First, try to find the Options select that has "List all Part Transactions" selected,
+    // and then click the Go button in the same row/cell (the one the manual screenshots use).
+    const selectLocator = finwFrame
+      .locator('select')
+      .filter({ has: finwFrame.locator('option', { hasText: /L\s*-\s*List all Part Transactions/i }) })
+      .filter({ has: finwFrame.locator('option[selected], option') });
+
+    const goBtnInRow = finwFrame
+      .locator('input[type="button"][value="Go" i], input[type="submit"][value="Go" i], button:has-text("Go")')
+      .filter({ has: finwFrame.locator('select') })
+      .or(finwFrame.locator('tr:has(select option:checked:has-text("List all Part Transactions")) input[type="button"][value="Go" i]'))
+      .or(finwFrame.locator('select option:checked:has-text("List all Part Transactions")').locator('xpath=ancestor::td').locator('input[type="button"][value="Go" i], button:has-text("Go")'));
+
+    let clicked = false;
+    const rowCount = await goBtnInRow.count();
+    if (rowCount > 0) {
+      try {
+        const btn = goBtnInRow.first();
+        await btn.scrollIntoViewIfNeeded();
+        await btn.click({ timeout: 15000 });
+        await this.page.waitForTimeout(3000);
+        console.log('Clicked List All Part Transactions Go button via sibling of Options select');
+        clicked = true;
+      } catch (e) {
+        console.log('Sibling Go button click failed, falling back:', e);
+      }
+    }
+
+    if (!clicked) {
+      const goBtnLocator = finwFrame.locator('input[type="button"], input[type="submit"], input[type="image"], button');
+
+      const bestIndex = await goBtnLocator.evaluateAll((els: HTMLElement[]) => {
+        const selects = Array.from(document.querySelectorAll('select')) as HTMLSelectElement[];
+        const listAllSelect = selects.find((sel) => {
+          const selected = sel.options[sel.selectedIndex];
+          return selected && /list all part transaction/i.test(selected.text);
+        });
+        if (!listAllSelect) return { index: -1, reason: 'List All option not selected' };
+
+        const selectRect = listAllSelect.getBoundingClientRect();
+        const selectCenter = {
+          x: selectRect.left + selectRect.width / 2,
+          y: selectRect.top + selectRect.height / 2
+        };
+
+        const goButtons = els
+          .map((el, index) => {
+            const value = ((el as HTMLInputElement).value || el.getAttribute('alt') || el.textContent || '').trim();
+            const r = el.getBoundingClientRect();
+            return { el, index, value, visible: r.width > 0 && r.height > 0, rect: r };
+          })
+          .filter((b) => /\bGo\b/i.test(b.value) && b.visible);
+
+        if (goButtons.length === 0) return { index: -1, reason: 'No Go buttons visible' };
+
+        const score = (b: typeof goButtons[0]) => {
+          const c = { x: b.rect.left + b.rect.width / 2, y: b.rect.top + b.rect.height / 2 };
+          const dx = c.x - selectCenter.x;
+          const dy = c.y - selectCenter.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const onclick = (b.el.getAttribute('onclick') || '').toLowerCase();
+          const id = (b.el.id || '').toLowerCase();
+          const name = (b.el.getAttribute('name') || '').toLowerCase();
+          const value = (b.el as HTMLInputElement).value?.toLowerCase() || '';
+          let s = dist;
+          if (onclick.includes('tmdet_onclick21')) s -= 500; // the options Go button
+          if (id === 'go' || name === 'go') s -= 200;
+          if (value === 'go') s -= 100;
+          if (dx < -30) s += 300; // penalise buttons far to the left of the select
+          if (Math.abs(dy) > 80) s += 200; // penalise buttons far above/below
+          return { ...b, s };
+        };
+
+        const best = goButtons.map(score).sort((a, b) => a.s - b.s)[0];
+        return {
+          index: best.index,
+          info: {
+            id: best.el.id,
+            name: best.el.getAttribute('name'),
+            value: (best.el as HTMLInputElement).value || best.el.textContent,
+            s: best.s
+          }
+        };
+      });
+
+      if (bestIndex.index >= 0) {
+        const btn = goBtnLocator.nth(bestIndex.index);
+        await btn.scrollIntoViewIfNeeded();
+        await btn.click({ timeout: 15000 });
+        await this.page.waitForTimeout(3000);
+        console.log('Clicked List All Part Transactions Go button (fallback)', bestIndex.info);
+      } else {
+        console.log('Could not find the List All Part Transactions Go button:', bestIndex.reason);
+      }
+    }
   }
 
 
@@ -2861,46 +3292,53 @@ export class AccountPage {
   }
 
   async selectHtmCredit() {
-    try {
-      await this.htmCreditRadio.check();
-      await this.page.waitForTimeout(1000);
-      console.log('Selected credit option');
-    } catch (e) {
-      console.log(`Could not select credit, skipping: ${e}`);
-    }
+    await this.htmSetPartTran('C');
+    console.log('Selected credit option');
   }
 
   async getHtmTransactionId(): Promise<string | null> {
     try {
       const finwFrame = this.getFinwFrame();
       const body = await finwFrame.locator('body').innerText();
+      const capturedText = [
+        this.capturedPopupMessage || '',
+        ...this.capturedDialogMessages
+      ].join('\n');
+      const allText = `${body}\n${capturedText}`;
+
       // Look for transaction ID patterns — must contain at least one digit
       const patterns = [
         /(?:Transaction|Tran)\s*(?:ID|Id)\s*[:=]?\s*([A-Z]*\d[A-Z0-9]*)/i,
         /(?:Ref(?:erence)?\s*(?:No|Number|#))\s*[:=]?\s*([A-Z]*\d[A-Z0-9]*)/i,
         /\b(S\d{10,})\b/,
-        /\b(CB\d+)\b/
+        /\b(CB\d+)\b/,
+        /\b([A-Z]\d{3,})\b/i // e.g. C897
       ];
-      for (const pat of patterns) {
-        const m = body.match(pat);
-        if (m && m[1]) {
-          console.log(`Extracted HTM Transaction ID: ${m[1]}`);
-          return m[1];
+
+      for (const source of [allText, body, capturedText]) {
+        for (const pat of patterns) {
+          const m = source.match(pat);
+          if (m && m[1] && /\d/.test(m[1])) {
+            console.log(`Extracted HTM Transaction ID: ${m[1]}`);
+            return m[1];
+          }
         }
       }
+
       // Also scan all frames
       for (const frame of this.page.frames()) {
         const text = await frame.evaluate(() => document.body?.innerText || '').catch(() => '');
         for (const pat of patterns) {
           const m = text.match(pat);
-          if (m && m[1]) {
+          if (m && m[1] && /\d/.test(m[1])) {
             console.log(`Extracted HTM Transaction ID from frame: ${m[1]}`);
             return m[1];
           }
         }
       }
       console.log('Could not extract HTM Transaction ID from body text');
-      console.log('Body text snippet:', body.substring(0, 500));
+      console.log('Body text snippet:', body.substring(0, 1000));
+      console.log('Captured dialog/popup text:', capturedText.substring(0, 1000));
       return null;
     } catch (e) {
       console.log(`Error extracting HTM Transaction ID: ${e}`);
@@ -2997,8 +3435,8 @@ export class AccountPage {
     const debits = Array.isArray(data?.debits) ? data.debits : [];
     const credits = Array.isArray(data?.credits) ? data.credits : [];
     const makeFields = (obj: any) => {
-      const { accountId, amount, credits, type, ...rest } = obj;
-      return rest;
+      const { accountId, amount, credits, type, fields: explicitFields, ...rest } = obj;
+      return { ...rest, ...(explicitFields || {}) };
     };
     for (const d of debits) {
       if (d.accountId !== undefined && d.amount !== undefined) {
@@ -3028,11 +3466,19 @@ export class AccountPage {
       'remarks1': [{ candidates: ['tranRmks', 'tm.tranRmks'], kind: 'text', label: 'Remarks 1' }],
       'ratecoderate': [{ candidates: ['rateCode', 'tm.rateCode', 'rate', 'tm.rate'], kind: 'text', label: 'Rate Code/Rate' }],
       'transactionparticulars': [{ candidates: ['tranParticular', 'tm.tranParticular'], kind: 'text', label: 'Transaction Particulars' }],
+      'instrumenttype': [{ candidates: ['instrType', 'tm.instrType'], kind: 'text', label: 'Instrument Type' }],
+      'instrumentalpha': [{ candidates: ['instrAlpha', 'tm.instrAlpha'], kind: 'text', label: 'Instrument Alpha' }],
+      'instrumentnumber': [
+        { candidates: ['instrNum', 'tm.instrNum'], kind: 'text', label: 'Instrument Number' },
+      ],
+      'instrumentsrlno': [{ candidates: ['instrNum', 'tm.instrNum'], kind: 'text', label: 'Instrument Srl. No.' }],
+      'instrumentdate': [{ candidates: ['instrDate_ui', 'tm.instrDate_ui', 'instrDate', 'tm.instrDate'], kind: 'text', label: 'Instrument Date' }],
       'valuedategeneralledgerdate': [
         { candidates: ['valueDate_ui', 'tm.valueDate_ui'], kind: 'text', label: 'Value Date' },
         { candidates: ['glDate_ui', 'tm.glDate_ui'], kind: 'text', label: 'GL Date' },
       ],
       'printadvice': [{ candidates: ['tm.printAdvice', 'printAdvice'], kind: 'radio', label: 'Print Advice' }],
+      'granttemporaryoverdraft': [{ candidates: ['grantTodFlg', 'tm.grantTodFlg'], kind: 'radio', label: 'Grant Temporary Overdraft' }],
       'remarks2': [{ candidates: ['tranRmks2', 'tm.tranRmks2'], kind: 'text', label: 'Remarks 2' }],
       'options': [{ candidates: ['option', 'tm.option'], kind: 'select', label: 'Options' }],
     };
@@ -3043,6 +3489,13 @@ export class AccountPage {
     await this.htmSetHtmPartTranFields(fields);
   }
 
+  async setHtmGrantTemporaryOverdraft(value: string): Promise<void> {
+    const candidates = ['grantTempOverdraft', 'grantTemporaryOverdraft', 'tempOverdraft', 'grantOverdraft'];
+    const raw = String(value).trim();
+    await this.htmSetRadio(candidates, raw, 'Grant Temporary Overdraft');
+    await this.htmSetSelect(candidates, raw, 'Grant Temporary Overdraft');
+  }
+
   private async htmSetHtmPartTranFields(fields: any): Promise<void> {
     if (!fields) return;
     for (const [fieldName, rawValue] of Object.entries(fields)) {
@@ -3050,6 +3503,16 @@ export class AccountPage {
       let value = rawValue == null ? '' : String(rawValue).trim();
 
       if (value === '') {
+        continue;
+      }
+
+      if (base === 'amount') {
+        await this.enterHtmAmount(value, true);
+        continue;
+      }
+
+      if (base.includes('grant') && base.includes('overdraft')) {
+        await this.setHtmGrantTemporaryOverdraft(value);
         continue;
       }
 
@@ -3092,12 +3555,29 @@ export class AccountPage {
       }
       await this.enterHtmAccountId(entry.accountId);
       await this.enterHtmAmount(entry.amount, true);
-      await this.htmSetHtmPartTranFields(entry.fields);
+
+      // debitOptions/creditOptions should only control the final part transaction (List All -> Go -> Back -> Save/Post).
+      // For intermediate entries, just Add the part; never force the Options dropdown to List All.
+      const { options: _, debitOptions: __, creditOptions: ___, ...partFields } = entry.fields || {};
+      await this.htmSetHtmPartTranFields(partFields);
       const chargeEventId = entry.type === 'D'
         ? (entry.fields?.debitChargeEventId ?? '')
         : (entry.fields?.creditChargeEventId ?? '');
       await this.enterHtmChargeEventId(chargeEventId);
+
       if (i === entries.length - 1) {
+        // On the final part transaction, list all, go back, and save (do not Add the final record).
+        const listAllOptions =
+          (entry.type === 'D' ? entry.fields?.debitOptions : entry.fields?.creditOptions) ||
+          entry.fields?.options ||
+          (entry.type === 'D' ? data.debitOptions : data.creditOptions) ||
+          data.options ||
+          'L-LIST ALL PART TRANSACTIONS';
+        await this.setHtmPartTranFields({ options: listAllOptions });
+        await this.clickHtmListAllGo();
+        await this.clickHtmBack();
+        this.resetDialogCapture();
+        this.setupDialogHandler();
         await this.clickHtmSave();
         await this.page.waitForTimeout(5000);
         return this.getHtmTransactionId();
@@ -3124,14 +3604,31 @@ export class AccountPage {
       }
       await this.enterHtmAccountId(entry.accountId);
       await this.enterHtmAmount(entry.amount, true);
-      await this.htmSetHtmPartTranFields(entry.fields);
+
+      // debitOptions/creditOptions should only control the final part transaction (List All -> Go -> Back -> Save/Post).
+      // For intermediate entries, just Add the part; never force the Options dropdown to List All.
+      const { options: _, debitOptions: __, creditOptions: ___, ...partFields } = entry.fields || {};
+      await this.htmSetHtmPartTranFields(partFields);
       const chargeEventId = entry.type === 'D'
         ? (entry.fields?.debitChargeEventId ?? '')
         : (entry.fields?.creditChargeEventId ?? '');
       await this.enterHtmChargeEventId(chargeEventId);
+
       if (i === entries.length - 1) {
+        // On the final part transaction, list all, go back, and post (do not Add the final record).
+        const listAllOptions =
+          (entry.type === 'D' ? entry.fields?.debitOptions : entry.fields?.creditOptions) ||
+          entry.fields?.options ||
+          (entry.type === 'D' ? data.debitOptions : data.creditOptions) ||
+          data.options ||
+          'L-LIST ALL PART TRANSACTIONS';
+        await this.setHtmPartTranFields({ options: listAllOptions });
+        await this.clickHtmListAllGo();
+        await this.clickHtmBack();
+        this.resetDialogCapture();
+        this.setupDialogHandler();
         await this.clickHtmPost();
-        await this.page.waitForTimeout(3000);
+        await this.page.waitForTimeout(5000);
         return this.getHtmTransactionId();
       } else {
         await this.clickHtmAdd();
@@ -3144,18 +3641,37 @@ export class AccountPage {
     await this.selectHtmRecord(2);
   }
 
+  private isHelpLink(el: HTMLElement): boolean {
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    const onclick = (el.getAttribute('onclick') || '').toLowerCase();
+    const title = (el.getAttribute('title') || '').toLowerCase();
+    const text = (el.textContent || '').toLowerCase();
+    return (
+      href.includes('help') ||
+      href.includes('tmdet_help') ||
+      onclick.includes('help') ||
+      title.includes('help') ||
+      text === '?' ||
+      text.includes('help')
+    );
+  }
+
   async selectHtmRecord(recordNumber: number) {
     try {
       const finwFrame = this.getFinwFrame();
       const recordLabel = String(recordNumber);
 
-      // Prefer a "Next" button if it is the correct way to move to the next record.
+      // Prefer a "Next" button or "View next record" image if it is the correct way to move to the next record.
       const nextBtn = finwFrame.locator(
         'input[value*="Next" i], input[value*="next" i], ' +
         '#nextRecord, #next_record, ' +
         'input[type="button"][value*=">" i], ' +
+        'input[type="image"][alt*="next record" i], input[type="image"][alt*="Next" i], ' +
+        'input[type="image"][title*="next record" i], input[type="image"][title*="Next" i], ' +
+        'img[alt*="next record" i], img[alt*="Next" i], img[title*="next record" i], img[title*="Next" i], ' +
+        'a:has(img[alt*="next record" i]), a:has(img[alt*="Next" i]), ' +
         'a:has-text("Next"), button:has-text("Next")'
-      ).first();
+      ).filter({ hasNotText: /previous|help/i }).first();
       if (await nextBtn.count() > 0) {
         await nextBtn.click();
         await this.page.waitForTimeout(2000);
@@ -3163,17 +3679,27 @@ export class AccountPage {
         return;
       }
 
-      // Try to find a clickable element inside the row that contains the record number.
+      // Try to find a clickable element inside the row that contains the record number,
+      // explicitly ignoring any help / details links.
       const rowLink = finwFrame
         .locator('table tr')
         .filter({ hasText: new RegExp(`\\bRecord\\s+${recordLabel}\\b|\\b${recordLabel}\\b`, 'i') })
         .locator('a, input[type="button"], button')
+        .filter({ hasNotText: /help|details/i })
         .first();
       if ((await rowLink.count()) > 0 && (await rowLink.isVisible().catch(() => false))) {
-        await rowLink.click();
-        await this.page.waitForTimeout(2000);
-        console.log(`Selected HTM record ${recordNumber} via row link`);
-        return;
+        const isHelp = await rowLink.evaluate((el) => {
+          const href = (el.getAttribute('href') || '').toLowerCase();
+          const onclick = (el.getAttribute('onclick') || '').toLowerCase();
+          const text = (el.textContent || '').toLowerCase();
+          return href.includes('help') || href.includes('tmdet_help') || onclick.includes('help') || text.includes('help') || text === '?';
+        });
+        if (!isHelp) {
+          await rowLink.click();
+          await this.page.waitForTimeout(2000);
+          console.log(`Selected HTM record ${recordNumber} via row link`);
+          return;
+        }
       }
 
       // Fallback: standalone record number / text link.
@@ -3186,11 +3712,64 @@ export class AccountPage {
       for (const sel of selectors) {
         const link = finwFrame.locator(sel).first();
         if (await link.count() > 0 && await link.isVisible().catch(() => false)) {
-          await link.click();
+          const isHelp = await link.evaluate((el) => {
+            const href = (el.getAttribute('href') || '').toLowerCase();
+            const onclick = (el.getAttribute('onclick') || '').toLowerCase();
+            const text = (el.textContent || '').toLowerCase();
+            return href.includes('help') || href.includes('tmdet_help') || onclick.includes('help') || text.includes('help') || text === '?';
+          }).catch(() => false);
+          if (!isHelp) {
+            await link.click();
+            await this.page.waitForTimeout(2000);
+            console.log(`Selected HTM record ${recordNumber}`);
+            return;
+          }
+        }
+      }
+
+      // Last resort: use JavaScript to find the next-record image/button by its
+      // accessible text (alt/title/value) and avoid any help or previous controls.
+      try {
+        const clicked = await finwFrame.evaluate((recordNumber_) => {
+          const elements = Array.from(document.querySelectorAll('a, button, input, img')) as HTMLElement[];
+          const candidates = elements.filter((el) => {
+            const v = (
+              el.getAttribute('alt') ||
+              el.getAttribute('title') ||
+              el.getAttribute('value') ||
+              el.textContent ||
+              ''
+            ).toLowerCase();
+            const href = (el.getAttribute('href') || '').toLowerCase();
+            const onclick = (el.getAttribute('onclick') || '').toLowerCase();
+            const isHelp = href.includes('help') || href.includes('tmdet_help') || onclick.includes('help') || v.includes('help') || v === '?';
+            const isPrevious = v.includes('previous') || v.includes('prev') || v.includes('<');
+            const isNext = v.includes('next record') || v.includes('next') || v.includes('>');
+            return !isHelp && !isPrevious && isNext;
+          }).sort((a, b) => {
+            const av = (a.getAttribute('alt') || a.getAttribute('title') || a.getAttribute('value') || a.textContent || '').toLowerCase();
+            const bv = (b.getAttribute('alt') || b.getAttribute('title') || b.getAttribute('value') || b.textContent || '').toLowerCase();
+            // Prefer the one that explicitly mentions "record".
+            const ar = av.includes('record') ? 1 : 0;
+            const br = bv.includes('record') ? 1 : 0;
+            return br - ar;
+          });
+
+          for (const el of candidates) {
+            if (el.offsetParent !== null) {
+              el.click();
+              return true;
+            }
+          }
+          return false;
+        }, recordNumber);
+        if (clicked) {
           await this.page.waitForTimeout(2000);
-          console.log(`Selected HTM record ${recordNumber}`);
+          console.log(`Selected HTM record ${recordNumber} via JS next-record fallback`);
           return;
         }
+      } catch (jsErr) {
+        console.log(`JS next-record fallback failed for HTM record ${recordNumber}: ${jsErr}`);
       }
 
       console.log(`HTM record ${recordNumber} selector not found, skipping`);
@@ -3297,6 +3876,57 @@ export class AccountPage {
       console.log(`Could not verify HACLINQ ${type}: ${e}`);
       return false;
     }
+  }
+
+  // Performs a pre-transfer HACLINQ check for the supplied account numbers.
+  async performHaclinqPreValidation(accounts: string[]): Promise<void> {
+    const uniqueAccounts = Array.from(new Set(accounts.filter((a) => a)));
+    if (uniqueAccounts.length === 0) return;
+    for (const accountId of uniqueAccounts) {
+      console.log(`Pre-HTM HACLINQ: capturing account ${accountId}...`);
+      await this.searchAccountInquiry('HACLINQ');
+      await this.enterHaclinqAccountId(accountId);
+      await this.clickHaclinqGo();
+      const finwFrame = this.page.frame({ name: 'FINW' });
+      if (!finwFrame) {
+        throw new Error(`FINW frame not found for pre-HTM HACLINQ account ${accountId}`);
+      }
+      const preHtmBody = await finwFrame.locator('body').innerText();
+      expect(preHtmBody, `Pre-HTM HACLINQ account ${accountId} not loaded`).toContain(accountId);
+    }
+  }
+
+  // Performs a post-transfer HACLINQ check for the supplied part transactions.
+  async performHaclinqPostValidation(
+    entries: { accountId: string; amount: string; type: 'D' | 'C' }[],
+    transactionId?: string
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    for (const entry of entries) {
+      const type = entry.type === 'D' ? 'Debit' : 'Credit';
+      console.log(`Verifying ${type} account in HACLINQ...`);
+      await this.searchAccountInquiry('HACLINQ');
+      await this.enterHaclinqAccountId(entry.accountId);
+      await this.clickHaclinqGo();
+      const ok = await this.verifyHaclinqDebitCredit(entry.amount, type, transactionId);
+      expect(
+        ok,
+        `Post-HTM HACLINQ ${type} verification failed for ${entry.accountId}. Expected amount ${entry.amount} with transaction ${transactionId}`
+      ).toBe(true);
+      console.log(`${type} verification (${entry.accountId}): ${ok ? 'PASS' : 'NOT CONFIRMED'}`);
+    }
+  }
+
+  // Resolves part transactions and runs a pre-transfer HACLINQ check.
+  async performHaclinqPreValidationForData(data: any): Promise<void> {
+    const entries = this.getHtmPartTransactions(data);
+    await this.performHaclinqPreValidation(entries.map((e) => e.accountId));
+  }
+
+  // Resolves part transactions and runs a post-transfer HACLINQ check.
+  async performHaclinqPostValidationForData(data: any, transactionId?: string): Promise<void> {
+    const entries = this.getHtmPartTransactions(data);
+    await this.performHaclinqPostValidation(entries, transactionId);
   }
 
   // ============ HCAAC / HCAAC Closure Helpers ============

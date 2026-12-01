@@ -3,8 +3,20 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { SavingsBankAccountPage } from '../../pages/SavingsBankAccountPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { CREDENTIALS } from '../../../data/credentials';
-import { readTransactionIds } from '../../helpers/sharedState';
+import { readTransactionIds, getSharedValue } from '../../helpers/sharedState';
 import { getApplicationDate } from '../../helpers/common';
+import { DEFAULT_CUSTOMER, TRANSFER_DATA } from '../../config/excelTestData';
+
+const byInstance = (getSharedValue<any>('transactionByInstance') ?? {}) as Record<string, string>;
+const recordedIds = readTransactionIds();
+const VERIFICATION_ITEMS = recordedIds.length
+  ? recordedIds.map((id, i) => {
+      const match = Object.entries(byInstance).find(([_, v]) => v === id);
+      const instance = match?.[0] ?? String(i + 1);
+      const stepDef = TRANSFER_DATA.find((r: any) => String(r.instance ?? r.data?.instance ?? '') === instance);
+      return { id, instance, data: stepDef?.data ?? {} };
+    })
+  : [];
 
 // Verification must be performed by a DIFFERENT user than the maker who posted
 // the transfer (the transaction was posted by the maker in transfermaintainence.spec).
@@ -28,21 +40,19 @@ test.beforeEach(async ({ page }) => {
 // transfermaintainence.spec.ts run. The generated transaction ID is read at
 // runtime from the shared store.
 test('HTM - transfer maintenance verification', async ({ page }) => {
-  // Transaction IDs are written to the shared store by the posting spec.
-  const transactionIds = readTransactionIds();
-
-  if (transactionIds.length === 0) {
+  if (VERIFICATION_ITEMS.length === 0) {
     throw new Error(
       'No transaction ID to verify. Set TRANSACTION_ID in this spec, or run ' +
-      'transfermaintainence.spec.ts first so the id is recorded in ' +
+      'the posting transfer specs first so the id is recorded in ' +
       'data/shared-state.json.'
     );
   }
 
-  console.log(`Verifying ${transactionIds.length} transaction(s): ${transactionIds.join(', ')}`);
+  console.log(`Verifying ${VERIFICATION_ITEMS.length} transaction(s): ${VERIFICATION_ITEMS.map((i) => i.id).join(', ')}`);
 
-  for (const transactionId of transactionIds) {
-    await verifyTransaction(page, transactionId);
+  for (const item of VERIFICATION_ITEMS) {
+    const SOL_ID = item.data.solId ?? DEFAULT_CUSTOMER.solId ?? '100';
+    await verifyTransaction(page, item.id, SOL_ID);
   }
 
   // Logout once after all transactions are verified.
@@ -54,12 +64,16 @@ test('HTM - transfer maintenance verification', async ({ page }) => {
 async function verifyTransaction(
   page: import('@playwright/test').Page,
   transactionId: string,
+  solId: string,
 ): Promise<void> {
   console.log(`Verifying transaction: ${transactionId}`);
 
   // Step 1: Select "core server" from the solution drop down.
   console.log('Selecting Core Server...');
   await tmPage.selectCoreServer();
+
+  // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+  await tmPage.ensureSolContext(solId, 'HTM');
 
   // Step 2: Type menu option "HTM" in finacle.
   console.log('Searching for HTM...');

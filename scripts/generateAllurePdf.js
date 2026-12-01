@@ -480,7 +480,7 @@ async function main() {
     console.log(`Filtered by "${onlyFilter}": ${selectedFiles.length} result(s)`);
   }
 
-  const results = selectedFiles
+  let results = selectedFiles
     .map(f => parsed.find(p => p.file === f).result)
     .sort((a, b) => (a.start || 0) - (b.start || 0));
 

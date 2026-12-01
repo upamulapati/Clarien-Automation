@@ -5,20 +5,11 @@ import { loginToFinacle } from '../../helpers/finacleSetup';
 import { captureEvidence } from '../../helpers/evidence';
 import { CREDENTIALS } from '../../../data/credentials';
 import { DEFAULT_CUSTOMER } from '../../config/testData';
-import { recordTransactionId } from '../../helpers/sharedState';
+import { recordTransactionId, updateSharedState } from '../../helpers/sharedState';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 
-const STEP: any = TRANSFER_DATA[0]?.data ?? {};
-const MAKER = CREDENTIALS.verifierCredentials;
-const VERIFIER = CREDENTIALS.credentials;
-const ACCOUNT_ID = STEP.creditAccount ?? STEP.accountId ?? '6000197087';
-const CURRENCY = STEP.currency ?? 'BMD';
-const AMOUNT = STEP.amount ?? '100.00';
-const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType ?? 'C/NR - Cash/Normal Receipt';
-const SOL_ID = STEP.solId ?? DEFAULT_CUSTOMER.solId;
-const MENU_CODE = STEP.menuCode ?? 'HCASHDEP';
-const PART_TRAN_TYPE = STEP.partTranType ?? 'C';
-const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+const MAKER = CREDENTIALS.credentials;
+const VERIFIER = CREDENTIALS.verifierCredentials;
 
 test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
   test.use({ ignoreHTTPSErrors: true, actionTimeout: 30000 });
@@ -27,12 +18,35 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
     test.setTimeout(600000);
   });
 
-  test('HCASHDEP - post and verify cash deposit', async ({ page }) => {
-    // Step 1-2: Login and invoke HCASHDEP.
+  let matchedCount = 0;
+  for (const [index, stepDef] of TRANSFER_DATA.entries()) {
+    const CASH_ROW: any = stepDef;
+    const STEP: any = CASH_ROW.data ?? {};
+    if (STEP.testType !== 'cashDeposit' && STEP.menuCode !== 'HCASHDEP') continue;
+    matchedCount++;
+
+    const ACCOUNT_ID = STEP.creditAccount;
+    const CURRENCY = STEP.currency;
+    const AMOUNT = STEP.creditAmount;
+    const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType;
+    const SOL_ID = STEP.solId;
+    const MENU_CODE = STEP.menuCode;
+    const PART_TRAN_TYPE = STEP.partTranType;
+    const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+    const DENOM_VALUE = STEP.denominationValue ?? '';
+    const DENOM_QTY = STEP.denominationQuantity ?? '';
+
+    test(`HCASHDEP - post and verify cash deposit (${STEP.testType || MENU_CODE || index + 1})`, async ({ page }) => {
+    // Step 1: Login to finacle.
     const { homePage } = await loginToFinacle(page, MAKER.username, MAKER.password);
     const cash = new CashTransactionPage(page);
 
-    await cash.invokeCashMenu(MENU_CODE);
+    // Step 2: Pre-validate the credit account in HACLINQ before opening HCASHDEP.
+    await cash.selectCoreServer();
+    await cash.performHaclinqPreValidation([ACCOUNT_ID]);
+
+    // Step 3: Invoke HCASHDEP.
+    await cash.invokeCashMenu(MENU_CODE, SOL_ID);
     await captureEvidence(page, 'HCASHDEP menu invoked', { accountId: ACCOUNT_ID, amount: AMOUNT, ccy: CURRENCY });
 
     // Step 3-5: Add function, transaction type, then Go.
@@ -57,7 +71,10 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
 
     // Step 9-10: Denomination and OK.
     await cash.clickDenomination();
-    await cash.fillDenomination(AMOUNT);
+    await cash.fillDenomination(AMOUNT, {
+      value: DENOM_VALUE,
+      quantity: DENOM_QTY,
+    });
     await cash.clickOk();
 
     // Step 11: Post.
@@ -90,10 +107,18 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
 
     if (transactionId) {
       recordTransactionId(transactionId);
+      updateSharedState((state: any) => {
+        if (!state.transactionByInstance) state.transactionByInstance = {};
+        state.transactionByInstance[String(CASH_ROW.instance ?? '')] = transactionId;
+      });
     }
 
     // Acknowledge the confirmation screen.
     await cash.clickOk();
+
+    // Post-HTM HACLINQ verification for the credited account.
+    await cash.performHaclinqPostValidationForAccount(ACCOUNT_ID, AMOUNT, 'Credit', transactionId ?? undefined);
+
     await homePage.logout();
 
     // Step 12-16: Verifier login and verify.
@@ -102,7 +127,7 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
       VERIFIER.username,
       VERIFIER.password
     );
-    await cash.invokeCashMenu(MENU_CODE);
+    await cash.invokeCashMenu(MENU_CODE, SOL_ID);
     await cash.selectFunction('V');
     await cash.enterTransactionId(transactionId!);
     await cash.clickGo();
@@ -127,6 +152,11 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
     await captureEvidence(page, 'HCASHDEP verified', { transactionId, verifyMessage });
     await verifierHomePage.logout();
   });
+  }
+
+  if (matchedCount === 0) {
+    test.skip('No cash-deposit rows configured in TransferMaintenanceData', () => {});
+  }
 
   // === STRICT ASSERTIONS INJECTION ===
   test.afterEach(async ({ page }) => {

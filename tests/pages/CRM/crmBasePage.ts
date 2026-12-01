@@ -518,47 +518,62 @@ export class CrmBasePage {
       try {
         const clicked = await lf.evaluate((sv: string) => {
           const t = sv.replace(/\*/g, '').trim().toUpperCase();
+          const normalize = (s: string) => String(s || '').replace(/\*/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toUpperCase();
           const getCellText = (c: Element) => {
             const clone = c.cloneNode(true) as HTMLElement;
             clone.querySelectorAll('script, style').forEach(s => s.remove());
-            return (clone.innerText || '').replace(/\s+/g, ' ').trim();
+            return normalize(clone.innerText || '');
           };
           const isJunkText = (txt: string) => !txt || txt.length > 200 ||
             /Page\s+\d+\s+of\s+\d+|Category Values List|Location List|Nationality List|Agent Search Results|No Records to Display|Simple Lookup/i.test(txt);
           const isHeaderRow = (row: HTMLTableRowElement) => {
             if (row.querySelector('th')) return true;
-            const txt = getCellText(row).toUpperCase();
+            const txt = getCellText(row);
             if (/PAGE\s+\d+\s+OF\s+\d+/.test(txt)) return true;
             if (/(CATEGORY VALUES LIST|LOCATION LIST|NATIONALITY LIST|AGENT SEARCH RESULTS|SIMPLE LOOKUP|NO RECORDS TO DISPLAY)/.test(txt)) return true;
             return false;
           };
+          const rowScore = (row: HTMLTableRowElement): number => {
+            let best = -1;
+            for (const c of Array.from(row.querySelectorAll('td'))) {
+              const txt = getCellText(c);
+              if (isJunkText(txt) || txt.length === 0) continue;
+              if (txt === t) return Number.MAX_SAFE_INTEGER;
+              if (txt.includes(t)) {
+                const score = 1000 - Math.abs(txt.length - t.length);
+                if (score > best) best = score;
+              }
+            }
+            return best;
+          };
+
+          let bestRow: HTMLTableRowElement | null = null;
+          let bestScore = -1;
           for (const table of Array.from(document.querySelectorAll('table'))) {
             const rect = (table as HTMLElement).getBoundingClientRect();
             if (rect.width <= 0) continue;
             for (const row of Array.from(table.querySelectorAll('tr'))) {
               if (isHeaderRow(row)) continue;
-              const cells = Array.from(row.querySelectorAll('td')).filter(c => {
-                const txt = getCellText(c);
-                return !isJunkText(txt) && txt.length > 0 && txt.length <= 80;
-              });
-              if (cells.length === 0) continue;
-              let matchCell: HTMLTableCellElement | null = null;
-              let matchIdx = -1;
-              for (let ci = 0; ci < cells.length; ci++) {
-                const txt = getCellText(cells[ci]).toUpperCase();
-                if (txt === t || txt.includes(t)) { matchCell = cells[ci] as HTMLTableCellElement; matchIdx = ci; break; }
-              }
-              if (!matchCell) continue;
-              const link = row.querySelector('a');
-              if (link) { (link as HTMLElement).click(); return true; }
-              const radio = row.querySelector('input[type="radio"], input[type="checkbox"]') as HTMLInputElement | null;
-              if (radio) { radio.click(); radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); return true; }
-              matchCell.click();
-              matchCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-              return true;
+              const score = rowScore(row);
+              if (score > bestScore) { bestScore = score; bestRow = row; }
             }
           }
-          return false;
+          if (!bestRow || bestScore < 0) return false;
+
+          let matchCell: HTMLTableCellElement | null = null;
+          for (const c of Array.from(bestRow.querySelectorAll('td'))) {
+            const txt = getCellText(c);
+            if (!isJunkText(txt) && (txt === t || txt.includes(t))) { matchCell = c as HTMLTableCellElement; break; }
+          }
+          if (!matchCell) return false;
+
+          const link = bestRow.querySelector('a');
+          if (link) { (link as HTMLElement).click(); return true; }
+          const radio = bestRow.querySelector('input[type="radio"], input[type="checkbox"]') as HTMLInputElement | null;
+          if (radio) { radio.click(); radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); return true; }
+          matchCell.click();
+          matchCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+          return true;
         }, searchValue);
         if (clicked) {
           await Promise.race([
@@ -3552,12 +3567,13 @@ export class CrmBasePage {
    */
   protected async fillTaxCertificationSection(data: any): Promise<void> {
     if (!data || typeof data !== 'object') return;
-    const required = String(data.foreignAcTaxReportingRequired || data.foreignACTaxReportingRequired || '').trim();
+    const requiredRaw = String(data.foreignAcTaxReportingRequired || data.foreignACTaxReportingRequired || '').trim();
     const status = String(data.foreignTaxReportingStatus || '').trim();
     const country = String(data.foreignTaxReportingCountry || '').trim();
     const countryDisplay = String(data.foreignTaxReportingCountryDisplay || country).trim();
-    if (!required && !status && !country) return;
+    if (!requiredRaw && !status && !country) return;
 
+    const required = requiredRaw.toUpperCase();
     console.log('\n--- Tax Certification Details ---');
     await this.captureEvidence('Before Tax Certification Details').catch(() => {});
     // Tax Certification may be a sub-tab under General.
@@ -3565,31 +3581,30 @@ export class CrmBasePage {
     await this.reacquireAccountFrame('Tax Certification').catch(() => {});
     const frame = this.accountFrame || this.workingPage;
 
-    if (required) {
-      await this.setSelectOrLovByLabel(frame, 'Foreign A/c. Tax Reporting Required', required, undefined, 'select').catch(() => {});
+    if (requiredRaw) {
+      await this.setSelectOrLovByLabel(frame, 'Foreign A/c. Tax Reporting Required', requiredRaw, undefined, 'select').catch(() => {});
     }
 
-    // Retail Tax Certification Status is a reason dropdown. Use the workbook value if it is a valid
-    // TIN reason, otherwise default to 'NO TIN IS REQUIRED' when reporting is N.
+    // Retail Tax Certification Status is a reason dropdown. Use the workbook value when it is a valid
+    // TIN reason; otherwise default to 'NO TIN IS REQUIRED' only when reporting is N and no valid reason was supplied.
     const isTinReason = (s: string) => /NO TIN|ACCT HLD|COUNTRY\/JURISDICTION|UNABLE TO OBTAIN|REQUIRED/i.test(s);
     let statusToUse = status;
-    if (required.toUpperCase() === 'N' && !isTinReason(status)) {
+    if (required === 'N' && status && !isTinReason(status)) {
+      statusToUse = 'NO TIN IS REQUIRED';
+    }
+    if (required === 'N' && !statusToUse) {
       statusToUse = 'NO TIN IS REQUIRED';
     }
     if (statusToUse) {
       await this.setSelectOrLovByLabel(frame, 'Foreign Tax Reporting Status', statusToUse, undefined, 'select').catch(() => {});
-      // Final fallback: only fill a select clearly associated with Foreign Tax Reporting Status.
-      await this.setSelectByOptionText(frame, 'NO TIN IS REQUIRED', 'Foreign Tax Reporting Status').catch(() => {});
+      // Final fallback only for the Foreign Tax Reporting Status select; never touch unscoped/Core Interface selects.
+      await this.setSelectByOptionText(frame, statusToUse, 'Foreign Tax Reporting Status').catch(() => {});
     }
 
     if (country) {
       await this.setSelectOrLovByLabel(frame, 'Foreign Tax Reporting Country', country, countryDisplay, 'lov').catch(() => {});
     }
     await this.syncSelectHiddenFields(frame).catch(() => {});
-    // Some Retail forms require a Tax Certification reason/sub-category (e.g. NO TIN IS REQUIRED) when reporting is N.
-    if (required.toUpperCase() === 'N') {
-      await this.setSelectByOptionText(frame, 'NO TIN IS REQUIRED', 'Foreign Tax Reporting Status').catch(() => {});
-    }
     await this.captureEvidence('Tax Certification Details complete').catch(() => {});
   }
 
@@ -3607,7 +3622,20 @@ export class CrmBasePage {
       const normalize = (s: string) => String(s || '').replace(/[\s\u00A0]+/g, ' ').replace(/[^a-z0-9]/g, '').toLowerCase();
       const t = args.text.trim().toUpperCase();
       const scope = args.scope ? normalize(args.scope) : '';
-      const forbidden = ['freecode', 'free code', 'free text', 'coreinterface', 'core interface'];
+      const forbidden = ['freecode', 'freecode2', 'free code', 'free text', 'coreinterface', 'core interface'];
+
+      const hasForbiddenAncestor = (el: HTMLElement): boolean => {
+        let p: HTMLElement | null = el;
+        let depth = 0;
+        while (p && p !== document.body && depth < 6) {
+          const text = normalize((p.innerText || p.textContent || ''));
+          const nameId = normalize((p.getAttribute('name') || '') + ' ' + (p.id || ''));
+          if (forbidden.some(f => text.includes(f) || nameId.includes(f))) return true;
+          p = p.parentElement;
+          depth++;
+        }
+        return false;
+      };
 
       for (const sel of Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]) {
         if (sel.disabled) continue;
@@ -3620,13 +3648,18 @@ export class CrmBasePage {
 
         // Never touch Core Interface or generic Free Code / Free Text controls.
         if (forbidden.some(f => nameId.includes(f) || rowText.includes(f))) continue;
+        if (hasForbiddenAncestor(sel)) continue;
 
         // If a scope label was supplied, the select must be clearly associated with it.
         if (scope && !nameId.includes(scope) && !rowText.includes(scope)) continue;
 
         for (const o of Array.from(sel.options)) {
           const ot = o.text.trim().toUpperCase();
-          if (ot.includes(t) || o.value.trim().toUpperCase() === t) {
+          const ov = o.value.trim().toUpperCase();
+          // Prefer an exact text/value match; fall back to contains only when no exact match was found in this pass.
+          const exact = ot === t || ov === t;
+          const contains = ot.includes(t);
+          if (exact || contains) {
             sel.value = o.value;
             sel.dispatchEvent(new Event('change', { bubbles: true }));
             sel.dispatchEvent(new Event('blur', { bubbles: true }));

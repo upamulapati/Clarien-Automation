@@ -2139,50 +2139,25 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     this.nationalityLovBtn = fieldInfo.allLovButtons.find((b: any) => b.name.toLowerCase().includes('national'))?.name || '';
     this.maritalStatusField = fieldInfo.maritalFields.find((f: any) => f.tag === 'SELECT')?.name || '';
 
-    // Nationality LOV (workbook-driven)
-    const nationalityValue = TD.demographicData?.nationalityDisplay || TD.demographicData?.nationality || 'BERMUDA';
-    const nationalityCode = TD.demographicData?.nationality || 'BM';
-    let natSelected = false;
-    try {
-      natSelected = await this.selectLovValue({ parentPage: page, target: demoFrame, buttonName: this.nationalityLovBtn, searchValue: nationalityValue, label: 'Nationality', config: this.config, directFieldName: this.nationalityCode || undefined });
-    } catch (e) { console.log('\u26a0 Nationality LOV error: ' + ((e as Error).message || '').substring(0, 100)); }
+    // Nationality LOV (workbook-driven) using corporate-style fallback; exact CRM value, no wildcards.
+    const nationalityValue = String(TD.demographicData?.nationalityDisplay || TD.demographicData?.nationality || 'BERMUDA').trim();
+    const nationalityCode = String(TD.demographicData?.nationality || 'BM').trim();
+    const natSelected = await this.setLovWithFallback(demoFrame, 'Nationality', nationalityCode, nationalityValue, 'Nationality').catch((e: any) => { console.log('\u26a0 Nationality LOV error: ' + String(e?.message || e).substring(0, 100)); return false; });
+    if (natSelected) console.log(`\u2713 Nationality: ${nationalityValue} (${nationalityCode})`); else console.log(`\u26a0 Nationality not set: ${nationalityValue}`);
     await page.waitForTimeout(this.timeouts.short).catch(() => {});
 
-    if (!natSelected && this.nationalityCode && this.nationalityDisplay) {
-      await page.waitForTimeout(3000).catch(() => {});
-      demoFrame = this.getDemoFrame();
-      await demoFrame.evaluate((args: { code: string; disp: string; codeVal: string; dispVal: string }) => {
-        const ce = document.querySelector(`input[name="${args.code}"]`) as HTMLInputElement;
-        const de = document.querySelector(`input[name="${args.disp}"]`) as HTMLInputElement;
-        if (ce) { ce.value = args.codeVal; ce.dispatchEvent(new Event('change', { bubbles: true })); }
-        if (de) { de.value = args.dispVal; de.dispatchEvent(new Event('change', { bubbles: true })); }
-      }, { code: this.nationalityCode, disp: this.nationalityDisplay, codeVal: nationalityCode, dispVal: nationalityValue }).catch(() => {});
-      console.log(`\u2713 Nationality: ${nationalityValue} (fallback)`);
-    }
-    await page.waitForTimeout(this.timeouts.short3);
+    // Country of Birth using corporate-style fallback
+    const countryOfBirthCode = String(TD.demographicData?.countryOfBirth || 'BM').trim();
+    const countryOfBirthDisplay = String(TD.demographicData?.countryOfBirthDisplay || countryOfBirthCode).trim();
+    const cobSelected = await this.setLovWithFallback(demoFrame, 'Country of Birth', countryOfBirthCode, countryOfBirthDisplay, 'Country of Birth').catch((e: any) => { console.log('\u26a0 Country of Birth LOV error: ' + String(e?.message || e).substring(0, 80)); return false; });
+    if (cobSelected) console.log(`\u2713 Country of Birth: ${countryOfBirthDisplay} (${countryOfBirthCode})`); else console.log(`\u26a0 Country of Birth not set: ${countryOfBirthDisplay}`);
+    await page.waitForTimeout(this.timeouts.short).catch(() => {});
 
-    // Residence Country
-    demoFrame = this.getDemoFrame();
-    try {
-      const resInfo = await demoFrame.evaluate(() => {
-        const fields = { codeName: '', dispName: '', codeVal: '' };
-        document.querySelectorAll('input').forEach(el => {
-          const inp = el as HTMLInputElement;
-          if (inp.name.includes('Residence_Country') && !inp.name.startsWith('Cat_') && !inp.name.startsWith('btn') && !inp.name.startsWith('pi_')) { fields.codeName = inp.name; fields.codeVal = inp.value; }
-          if (inp.name.startsWith('Cat_') && inp.name.includes('Residence_Country')) fields.dispName = inp.name;
-        });
-        return fields;
-      }).catch(() => ({ codeName: '', dispName: '', codeVal: '' }));
-      if (resInfo.codeName && (!resInfo.codeVal || resInfo.codeVal.length === 0)) {
-        await demoFrame.evaluate((a: { code: string; disp: string }) => {
-          const ce = document.querySelector(`input[name="${a.code}"]`) as HTMLInputElement;
-          const de = document.querySelector(`input[name="${a.disp}"]`) as HTMLInputElement;
-          if (ce) { ce.value = 'BM'; ce.dispatchEvent(new Event('change', { bubbles: true })); }
-          if (de) { de.value = 'BERMUDA'; de.dispatchEvent(new Event('change', { bubbles: true })); }
-        }, { code: resInfo.codeName, disp: resInfo.dispName }).catch(() => {});
-        console.log('\u2713 Residence Country: BERMUDA');
-      }
-    } catch (e) { console.log(`\u26a0 Residence Country error: ${(e as Error).message?.substring(0, 80)}`); }
+    // Residence Country using corporate-style fallback (default to Bermuda only when no CRM value is supplied)
+    const residenceCountryCode = String(TD.demographicData?.residenceCountry || TD.demographicData?.countryOfBirth || 'BM').trim();
+    const residenceCountryDisplay = String(TD.demographicData?.residenceCountryDisplay || TD.demographicData?.countryOfBirthDisplay || 'BERMUDA').trim();
+    const resSelected = await this.setLovWithFallback(demoFrame, 'Residence Country', residenceCountryCode, residenceCountryDisplay, 'Residence Country').catch((e: any) => { console.log('\u26a0 Residence Country error: ' + String(e?.message || e).substring(0, 80)); return false; });
+    if (resSelected) console.log(`\u2713 Residence Country: ${residenceCountryDisplay} (${residenceCountryCode})`); else console.log(`\u26a0 Residence Country not set`);
 
     // Marital Status: set the discovered select by value/text, with a direct label-id fallback.
     const marVal = TD.demographicData?.maritalStatus || 'Married';
@@ -2387,32 +2362,113 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
         break;
       }
     }
-    if (this.empTypeField) {
-      const empType = TD.employmentData?.employmentType || 'SALARIED';
-      const empSel = demoFrame.locator(`select[name="${this.empTypeField}"]`);
-      if (await empSel.isVisible({ timeout: 5000 }).catch(() => false)) {
-        const val = await demoFrame.evaluate((args: { selName: string; match: string }) => {
-          const sel = document.querySelector(`select[name="${args.selName}"]`) as HTMLSelectElement;
-          if (!sel) return '';
-          const target = args.match.trim().toUpperCase();
-          if (!target) return '';
-          const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const re = new RegExp('\\b' + escape(target) + '\\b', 'i');
-          for (const o of Array.from(sel.options)) {
-            if (re.test(o.text.trim())) return o.value;
-          }
-          return '';
-        }, { selName: this.empTypeField, match: empType }).catch(() => '');
-        if (val) { await empSel.selectOption(val).catch(() => {}); console.log(`\u2713 Employee Type: ${empType}`); }
+
+    const setSelectByOptionText = async (frame: any, selName: string, value: string, label: string): Promise<boolean> => {
+      if (!selName || !value) return false;
+      const sel = frame.locator(`select[name="${selName}"]`);
+      if (!(await sel.isVisible({ timeout: 5000 }).catch(() => false))) return false;
+      const optionValue = await frame.evaluate((args: { selName: string; match: string }) => {
+        const select = document.querySelector(`select[name="${args.selName}"]`) as HTMLSelectElement;
+        if (!select) return '';
+        const target = args.match.trim().toUpperCase();
+        if (!target) return '';
+        const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp('\\b' + escape(target) + '\\b', 'i');
+        for (const o of Array.from(select.options)) { if (re.test(o.text.trim())) return o.value; }
+        return '';
+      }, { selName, match: value }).catch(() => '');
+      if (optionValue) {
+        await sel.selectOption(optionValue).catch(() => {});
+        await frame.evaluate((sn: string) => {
+          const s = document.querySelector(`select[name="${sn}"]`) as HTMLSelectElement;
+          if (s) { s.dispatchEvent(new Event('change', { bubbles: true })); s.dispatchEvent(new Event('blur', { bubbles: true })); }
+        }, selName).catch(() => {});
+        console.log(`\u2713 ${label}: ${value}`);
+        return true;
       }
+      return false;
+    };
+
+    const empType = TD.employmentData?.employmentType || 'SALARIED';
+    if (this.empTypeField) {
+      await setSelectByOptionText(demoFrame, this.empTypeField, empType, 'Employee Type');
     }
     // Fallback: use the CRM label directly in case the discovered name was wrong.
     if (TD.employmentData?.employmentType) {
       await this.setSelectOrLovByLabel(demoFrame, 'Employement Type(Employment Details)', TD.employmentData.employmentType, undefined, 'select').catch(() => {});
       await this.setSelectOrLovByLabel(demoFrame, 'Employment Type(Employment Details)', TD.employmentData.employmentType, undefined, 'select').catch(() => {});
     }
-    if (TD.employmentData?.bankRelationType) {
-      await this.setSelectOrLovByLabel(demoFrame, 'Bank Relation Type', TD.employmentData.bankRelationType, undefined, 'select').catch(() => {});
+
+    // Bank Relation Type is enabled only after Employment Type is populated. Wait for it, then select.
+    const bankRelationTypeValue = String(TD.employmentData?.bankRelationType || '').trim();
+    if (bankRelationTypeValue) {
+      const isBankRelationReady = async (): Promise<boolean> => {
+        for (const f of empSearchFrames) {
+          if (!f) continue;
+          const ready = await f.evaluate((val: string) => {
+            const target = val.toUpperCase();
+            const selects = Array.from(document.querySelectorAll('select')) as HTMLSelectElement[];
+            for (const s of selects) {
+              if (s.disabled || s.getAttribute('readonly')) continue;
+              const rect = s.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              const name = (s.name || '').toLowerCase();
+              const aria = (s.getAttribute('aria-label') || '').toLowerCase();
+              const row = s.closest('tr, td, div');
+              const rowText = row ? (row.textContent || '').toLowerCase() : '';
+              if (name.includes('bankrelation') || name.includes('bank_relation') || aria.includes('bank relation') || rowText.includes('bank relation type')) {
+                const hasOptions = Array.from(s.options).some(o => {
+                  const t = o.text.trim().toUpperCase();
+                  const v = o.value.trim().toUpperCase();
+                  return t && t !== '--SELECT--' && t !== '--Select--' && v && v !== '';
+                });
+                if (hasOptions) return true;
+              }
+            }
+            return false;
+          }, bankRelationTypeValue).catch(() => false);
+          if (ready) return true;
+        }
+        return false;
+      };
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline && !(await isBankRelationReady())) {
+        await page.waitForTimeout(500).catch(() => {});
+      }
+      await this.setSelectOrLovByLabel(demoFrame, 'Bank Relation Type', bankRelationTypeValue, undefined, 'select').catch(() => {});
+      // Verify / fix the selection directly if the generic setter missed it
+      const bankSet = await demoFrame.evaluate((val: string) => {
+        const target = val.toUpperCase();
+        const selects = Array.from(document.querySelectorAll('select')) as HTMLSelectElement[];
+        for (const s of selects) {
+          const name = (s.name || '').toLowerCase();
+          const row = s.closest('tr, td, div');
+          const rowText = row ? (row.textContent || '').toLowerCase() : '';
+          if (name.includes('bankrelation') || name.includes('bank_relation') || rowText.includes('bank relation type')) {
+            for (const o of Array.from(s.options)) {
+              const ot = o.text.trim().toUpperCase();
+              const ov = o.value.trim().toUpperCase();
+              if (ot === target || ov === target || ot.includes(target)) {
+                if (s.value !== o.value) {
+                  s.value = o.value;
+                  s.dispatchEvent(new Event('change', { bubbles: true }));
+                  s.dispatchEvent(new Event('blur', { bubbles: true }));
+                }
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      }, bankRelationTypeValue).catch(() => false);
+      if (bankSet) console.log(`\u2713 Bank Relation Type: ${bankRelationTypeValue}`); else console.log(`\u26a0 Bank Relation Type not set: ${bankRelationTypeValue}`);
+    }
+
+    // Employee Designation: use the CRM value as-is via LOV fallback (no wildcards).
+    const employeeDesignation = String(TD.employmentData?.employeeDesignation || '').trim();
+    if (employeeDesignation) {
+      const designationSet = await this.setLovWithFallback(demoFrame, 'Employee Designation', employeeDesignation, employeeDesignation, 'Employee Designation').catch(() => false);
+      if (designationSet) console.log(`\u2713 Employee Designation: ${employeeDesignation}`); else console.log(`\u26a0 Employee Designation not set: ${employeeDesignation}`);
     }
 
     // Income and Expense Details sub-tab
@@ -2534,18 +2590,30 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
     if (Object.keys(demographicDataCopy).length > 0) {
       await this.fillSectionByMeta(demoFrame, 'demographicData', demographicDataCopy, this.TD._meta).catch(() => {});
     }
-    await this.fillSectionByMeta(demoFrame, 'employmentData', this.TD.employmentData, this.TD._meta).catch(() => {});
+    const employmentDataForMeta = { ...this.TD.employmentData };
+    delete (employmentDataForMeta as any).employmentType;
+    delete (employmentDataForMeta as any).bankRelationType;
+    delete (employmentDataForMeta as any).employeeDesignation;
+    if (Object.keys(employmentDataForMeta).length > 0) {
+      await this.fillSectionByMeta(demoFrame, 'employmentData', employmentDataForMeta, this.TD._meta).catch(() => {});
+    }
     await this.fillSectionByMeta(demoFrame, 'incomeExpenseData', this.TD.incomeExpenseData, this.TD._meta).catch(() => {});
     await this.syncSelectHiddenFields(demoFrame).catch(() => {});
     await this.captureEvidence('Retail Demographic - after');
 
     await this.fillPsychographicDetails();
 
-    await this.fillAdditionalSections([
+    const additionalSections: any[] = [
       { name: 'otherBankData', tabLabels: ['Other Bank', 'Other Bank Details', 'Banking Details', 'Relationship'], isArray: true, skipSave: true },
-      { name: 'creditCardData', tabLabels: ['Card', 'Credit Card', 'Card Details'], isArray: true, skipSave: true },
-      { name: 'riskBaselData', tabLabels: ['Risk', 'Basel', 'Risk Details', 'Basel Details'], skipSave: true }
-    ], this.TD, this.TD._meta);
+      { name: 'creditCardData', tabLabels: ['Card', 'Credit Card', 'Card Details'], isArray: true, skipSave: true }
+    ];
+    const baselProfilingRequired = String(this.TD.customerData?.baselProfilingRequired || '').trim().toUpperCase();
+    if (baselProfilingRequired !== 'N') {
+      additionalSections.push({ name: 'riskBaselData', tabLabels: ['Risk', 'Basel', 'Risk Details', 'Basel Details'], skipSave: true });
+    } else {
+      console.log('\u2192 Basel Profiling Required = N; skipping Risk/Basel section');
+    }
+    await this.fillAdditionalSections(additionalSections, this.TD, this.TD._meta);
     await this.captureEvidence('Retail Additional sections - after');
   }
 

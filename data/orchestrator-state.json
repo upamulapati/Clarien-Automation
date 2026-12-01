@@ -1,13 +1,23 @@
 {
   "flows": {
-    "crmCIFCorporate": {
+    "transferMaintenance": {
       "activeInstances": [
-        "4"
+        "9"
       ],
       "successfulInstances": [
-        "4"
+        "9"
       ],
-      "instanceOutputs": {}
+      "instanceOutputs": {
+        "1": "DRY-ACCOUNT-1",
+        "2": "DRY-ACCOUNT-2",
+        "5": "DRY-ACCOUNT-5",
+        "6": "DRY-ACCOUNT-6",
+        "7": "DRY-ACCOUNT-7",
+        "8": "DRY-ACCOUNT-8",
+        "9": "DRY-ACCOUNT-9",
+        "14": "DRY-ACCOUNT-14",
+        "15": "DRY-ACCOUNT-15"
+      }
     }
   }
 }

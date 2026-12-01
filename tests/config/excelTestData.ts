@@ -276,9 +276,85 @@ function loadInventoryMaintenanceFromExcel(): any[] | null {
   }
 }
 
+function buildTransferGroups(rows: any[]): { base: any; rows: any[] }[] {
+  const groups: { base: any; rows: any[] }[] = [];
+  let current: { base: any; rows: any[] } | null = null;
+  for (const r of rows) {
+    const instance = r.instance != null ? String(r.instance).trim() : '';
+    if (instance !== '') {
+      if (current) groups.push(current);
+      current = { base: r, rows: [r] };
+    } else if (current) {
+      current.rows.push(r);
+    }
+  }
+  if (current) groups.push(current);
+  return groups;
+}
+
+function pickExtraFields(row: any, prefix: string, excluded: string[]): Record<string, any> {
+  const out: any = {};
+  if (!row) return out;
+  for (const [k, v] of Object.entries(row)) {
+    const kl = String(k).toLowerCase();
+    if (kl.startsWith(prefix) && !excluded.includes(kl) && v != null) {
+      const s = String(v).trim();
+      if (s !== '') out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildTransferDebitsFromRows(rows: any[]): any[] {
+  const DEBIT_EXCLUDES = ['debitaccount', 'debitacctid', 'debitamount', 'amount', 'refamount'];
+  const CREDIT_EXCLUDES = ['creditaccount', 'creditacctid', 'creditamount', 'amount', 'refamount'];
+  const debits: any[] = [];
+  for (const r of rows) {
+    const debitAccount = String(r.debitAccount || r.debitAcctId || '').trim();
+    const creditAccount = String(r.creditAccount || r.creditAcctId || '').trim();
+    const debitAmount = r.debitAmount || r.amount || r.refAmount;
+    const creditAmount = r.creditAmount || r.amount || r.refAmount;
+    if (debitAccount && debitAmount != null && String(debitAmount).trim() !== '') {
+      const debitFields = pickExtraFields(r, 'debit', DEBIT_EXCLUDES);
+      debits.push({ accountId: debitAccount, amount: String(debitAmount), ...debitFields, credits: [] });
+    }
+    if (creditAccount && creditAmount != null && String(creditAmount).trim() !== '') {
+      if (debits.length === 0) continue;
+      const creditFields = pickExtraFields(r, 'credit', CREDIT_EXCLUDES);
+      debits[debits.length - 1].credits.push({ accountId: creditAccount, amount: String(creditAmount), ...creditFields });
+    }
+  }
+  return debits;
+}
+
+function loadTransferFromExcel(): any[] | null {
+  try {
+    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
+    if (!fs.existsSync(excelPath)) return null;
+    const wb = xlsx.readFile(excelPath);
+    const ws = wb.Sheets['TransferMaintenanceData'];
+    if (!ws) return null;
+    const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
+    const groups = buildTransferGroups(rows);
+    return groups
+      .map((g) => {
+        const data: any = {};
+        for (const [k, v] of Object.entries(g.base)) {
+          if (!ROW_KEYS.includes(k)) data[k] = tryParse(v);
+        }
+        data.debits = buildTransferDebitsFromRows(g.rows);
+        return { ...g.base, data };
+      })
+      .filter((r: any) => r.enabled == null || String(r.enabled).toUpperCase() !== 'N');
+  } catch {
+    return null;
+  }
+}
+
 const currentExcel = loadCurrentFromExcel();
 const standingInstructionExcel = loadStandingInstructionsFromExcel();
 const inventoryMaintenanceExcel = loadInventoryMaintenanceFromExcel();
+const transferExcel = loadTransferFromExcel();
 
 // Current / savings / transfer account data.
 export const CURRENT_ACCOUNT_DATA = loadSection(process.env.STEP_DATA, currentExcel ?? [], 'currentData', {
@@ -306,7 +382,7 @@ export const SAVINGS_MODIFY_VERIFY_DATA = loadSection(process.env.STEP_DATA, sav
   enabled: 'Y',
 });
 
-const rawTransferData = loadSection(process.env.STEP_DATA, [], 'transferData', {
+const rawTransferData = loadSection(process.env.STEP_DATA, transferExcel ?? [], 'transferData', {
   flowName: 'transfermaintenance',
   enabled: 'Y',
 });
@@ -571,3 +647,38 @@ export function getStandingInstructionScenario(functionOrName?: string): any | u
     r.data?.testType === functionOrName
   );
 }
+
+function loadLienMaintenanceFromExcel(): any[] | null {
+  try {
+    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
+    if (!fs.existsSync(excelPath)) return null;
+    const wb = xlsx.readFile(excelPath);
+    const ws = wb.Sheets['lien_maintainence'];
+    if (!ws) return null;
+    const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
+    return rows.filter((r) => r.enabled == null || String(r.enabled).toUpperCase() !== 'N');
+  } catch {
+    return null;
+  }
+}
+
+const lienMaintenanceExcel = loadLienMaintenanceFromExcel();
+const lienMaintenanceFallback = (COMMON_DATA as any).lienMaintenance
+  ? { lienMaintenanceTestData: [(COMMON_DATA as any).lienMaintenance] }
+  : { lienMaintenanceTestData: [] };
+
+const lienMaintenanceRows = loadSection(
+  process.env.LIEN_STEP_DATA,
+  lienMaintenanceExcel ?? lienMaintenanceFallback,
+  'lienMaintenanceTestData',
+  {
+    flowName: 'lienmaintenance',
+    menuOption: 'HALM',
+    function: 'Add',
+    enabled: 'Y',
+  }
+);
+
+export const LIEN_MAINTENANCE_TEST_DATA = { lienMaintenanceTestData: lienMaintenanceRows };
+export const LIEN_MAINTENANCE_DATA = lienMaintenanceRows;
+export const LIEN_MAINTENANCE_STEP = lienMaintenanceRows[0]?.data ?? (COMMON_DATA as any).lienMaintenance ?? {};

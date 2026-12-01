@@ -1,0 +1,76 @@
+{
+  "transferData": [
+    {
+      "instance": 9,
+      "data": {
+        "testType": "chequeTransaction",
+        "testLabel": "HTM - Add and post cheque transaction",
+        "menuCode": "HTM",
+        "functionOption": "A",
+        "solId": 100,
+        "currency": "BMD",
+        "debitAccount": "6000077726",
+        "debitAmount": "100",
+        "debitRef.CCY": "",
+        "debitTransactionParticularsCode": "001",
+        "debitChargeEventId": "",
+        "debitRemarks1": "TEST",
+        "debitRateCodeRate": "",
+        "debitTransactionParticulars": "BMDTOUSD",
+        "debitValueDateGeneralLedgerDate": "",
+        "debitPrintAdvice": "",
+        "debitRemarks2": "TEST",
+        "debitOptions": "L-LIST ALL PART TRANSACTIONS",
+        "debitInstrumentType": "CHQ",
+        "debitInstrumentAlpha": "1",
+        "debitInstrumentNumber": "1",
+        "debitInstrumentDate": "",
+        "creditAccount": "6000065002",
+        "creditAmount": "100",
+        "creditRef.CCY": "",
+        "creditTransactionParticularsCode": "001",
+        "creditChargeEventId": "",
+        "creditRemarks1": "TEST",
+        "creditRateCodeRate": "",
+        "creditTransactionParticulars": "BMDTOUSD",
+        "creditValueDateGeneralLedgerDate": "",
+        "creditPrintAdvice": "",
+        "creditRemarks2": "TEST",
+        "creditOptions": "L-LIST ALL PART TRANSACTIONS",
+        "tranTypeSubType": "T/CI",
+        "secondaryAmount": "",
+        "partTranType": "",
+        "denominationValue": "",
+        "denominationQuantity": "",
+        "GrantTemporaryOverdraft": "",
+        "fromAccountId": "",
+        "fromDate": "",
+        "debits": [
+          {
+            "accountId": "6000077726",
+            "amount": "100",
+            "debitTransactionParticularsCode": "001",
+            "debitRemarks1": "TEST",
+            "debitTransactionParticulars": "BMDTOUSD",
+            "debitRemarks2": "TEST",
+            "debitOptions": "L-LIST ALL PART TRANSACTIONS",
+            "debitInstrumentType": "CHQ",
+            "debitInstrumentAlpha": "1",
+            "debitInstrumentNumber": "1",
+            "credits": [
+              {
+                "accountId": "6000065002",
+                "amount": "100",
+                "creditTransactionParticularsCode": "001",
+                "creditRemarks1": "TEST",
+                "creditTransactionParticulars": "BMDTOUSD",
+                "creditRemarks2": "TEST",
+                "creditOptions": "L-LIST ALL PART TRANSACTIONS"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

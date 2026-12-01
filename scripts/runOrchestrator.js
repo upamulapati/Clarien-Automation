@@ -64,6 +64,30 @@ function writeSharedState(state) {
   }
 }
 
+function resetSuiteSharedState(suite) {
+  // Do not unlink the whole shared-state file, because other suites or flows may
+  // rely on account/CIF data. Instead, clear transaction-specific keys and the
+  // current suite's instance statuses so a new run starts with clean IDs.
+  const state = readSharedState();
+  const txKeys = [
+    'transactionIds',
+    'transactionId',
+    'transactionByInstance',
+    'htmTransactionId',
+    'htmSavedTransactionId',
+    'htmFinalTransactionId',
+    'htmChequeTransactionId',
+  ];
+  for (const k of txKeys) {
+    delete state[k];
+  }
+  if (suite) {
+    state[suite] = { instances: {} };
+  }
+  writeSharedState(state);
+  console.log('[runOrchestrator] Reset transaction state in shared-state.json');
+}
+
 function getInstanceAccountId(state, suite, inst) {
   return state?.[suite]?.instances?.[inst]?.accountId;
 }
@@ -104,6 +128,18 @@ function setNested(obj, keyPath, value) {
   cur[parts[parts.length - 1]] = value;
 }
 
+function normalizeDataRowId(dataRowId) {
+  return String(dataRowId || '')
+    .split(/[,\s;|]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(Number)
+    .filter(n => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b)
+    .map(String)
+    .join(',');
+}
+
 function readFlowConfig(excelPath) {
   if (!fs.existsSync(excelPath)) {
     throw new Error(`Excel file not found: ${excelPath}`);
@@ -114,13 +150,64 @@ function readFlowConfig(excelPath) {
     throw new Error(`No FlowConfig sheet found in ${excelPath}`);
   }
   const rows = xlsx.utils.sheet_to_json(wb.Sheets[sheetName]);
-  return rows.filter(r => String(r.enabled).toUpperCase() !== 'N');
+
+  const disabledValues = new Set(['N', 'NO', 'FALSE', '0', 'OFF', 'DISABLED']);
+  const isEnabled = (v) => {
+    if (v == null) return true;
+    const s = String(v).trim().toUpperCase();
+    if (s === '') return true;
+    return !disabledValues.has(s);
+  };
+
+  // Group by flowName + step + spec + normalized dataRowId.
+  // - If any duplicate row is disabled, the whole step is disabled (a disabled flag must win).
+  // - If multiple enabled rows duplicate the same key, keep only the first and warn.
+  const groups = new Map();
+  for (const r of rows) {
+    const key = [
+      String(r.flowName || '').trim().toLowerCase(),
+      String(r.step || '').trim(),
+      String(r.spec || '').trim().toLowerCase(),
+      normalizeDataRowId(r.dataRowId)
+    ].join('::');
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, { rows: [r], hasEnabled: isEnabled(r.enabled), hasDisabled: !isEnabled(r.enabled) });
+    } else {
+      existing.rows.push(r);
+      if (isEnabled(r.enabled)) existing.hasEnabled = true;
+      else existing.hasDisabled = true;
+    }
+  }
+
+  const deduped = [];
+  for (const [key, group] of groups) {
+    const first = group.rows[0];
+    if (group.rows.length > 1) {
+      const rowNumbers = group.rows.map((_, i) => `row ${i + 1}`).join(', ');
+      console.warn(`[runOrchestrator] Duplicate FlowConfig entries detected (${rowNumbers}) for key ${key}. Using first entry.`);
+    }
+    if (group.hasDisabled) {
+      console.log(`[runOrchestrator] FlowConfig step ${first.spec} (dataRowId=${first.dataRowId || ''}) is disabled because at least one entry has enabled=N.`);
+      continue;
+    }
+    deduped.push(first);
+  }
+
+  return deduped.filter(r => isEnabled(r.enabled));
 }
 
 function getFlowSteps(config, flowName) {
   const steps = config
     .filter(r => String(r.flowName).toLowerCase() === flowName.toLowerCase())
-    .sort((a, b) => Number(a.step) - Number(b.step));
+    .sort((a, b) => {
+      const na = Number(a.step);
+      const nb = Number(b.step);
+      if (Number.isNaN(na) && Number.isNaN(nb)) return String(a.step).localeCompare(String(b.step));
+      if (Number.isNaN(na)) return 1;
+      if (Number.isNaN(nb)) return -1;
+      return na - nb;
+    });
   return steps;
 }
 
@@ -335,25 +422,30 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
 }
 
 function filterStepDataByInstances(stepDataPath, instances) {
-  if (!stepDataPath || !fs.existsSync(stepDataPath)) return stepDataPath;
+  if (!stepDataPath || !fs.existsSync(stepDataPath)) return { stepDataPath, availableInstances: instances };
   try {
     const content = JSON.parse(fs.readFileSync(stepDataPath, 'utf8'));
     const keys = Object.keys(content);
+    const available = new Set();
     for (const key of keys) {
       const arr = content[key];
       if (Array.isArray(arr)) {
         content[key] = arr.filter(row => {
           const inst = row.instance != null ? String(row.instance).trim() : '';
-          return instances.includes(inst);
+          if (instances.includes(inst)) {
+            available.add(inst);
+            return true;
+          }
+          return false;
         });
       }
     }
     const filteredPath = stepDataPath.replace(/\.json$/, '-filtered.json');
     fs.writeFileSync(filteredPath, JSON.stringify(content, null, 2), 'utf8');
-    return filteredPath;
+    return { stepDataPath: filteredPath, availableInstances: Array.from(available) };
   } catch (e) {
     console.warn(`[runOrchestrator] Could not filter ${stepDataPath}: ${e.message}`);
-    return stepDataPath;
+    return { stepDataPath, availableInstances: instances };
   }
 }
 
@@ -407,17 +499,19 @@ function writeLastRunManifest(run, allResultFiles) {
   fs.writeFileSync(path.join(REPORTS_DIR, '.last-run.json'), JSON.stringify(manifest, null, 2), 'utf8');
 }
 
-function runSpec(file, childEnv, run, step, activeInstances, flowState) {
+function runSpec(file, childEnv, run, step, stepInstances, flowState) {
+  const requestedInstances = stepInstances.slice();
+  let activeInstances = requestedInstances.slice();
   const stepStart = Date.now();
-  const command = `npx playwright test --workers=1 --retries=0 ${file} ${headed}`;
+  const command = `npx playwright test --workers=1 --retries=0 --pass-with-no-tests ${file} ${headed}`;
 
   let stepDataPath = null;
   const dataSheet = step.dataSheet;
-  const dataRowId = activeInstances.length > 0 ? activeInstances.join(',') : step.dataRowId;
+  let dataRowId = activeInstances.length > 0 ? activeInstances.join(',') : step.dataRowId;
 
   if (dataSheet && activeInstances.length > 0) {
     if (dataSheet === 'CRM' && step.customerType) {
-      // CRM resolver currently supports a single instance per invocation.
+      // CRM resolver currently supports a single instance per instance.
       const crmId = activeInstances.length === 1 ? Number(activeInstances[0]) : Number(activeInstances[0]);
       stepDataPath = resolveCrmStep(step.customerType, crmId);
     } else {
@@ -432,7 +526,50 @@ function runSpec(file, childEnv, run, step, activeInstances, flowState) {
   // Inject upstream outputs and filter to active instances for downstream specs.
   if (stepDataPath && fs.existsSync(stepDataPath)) {
     stepDataPath = injectUpstreamOutputs(stepDataPath, activeInstances, step.sharedStateIn, flowState);
-    stepDataPath = filterStepDataByInstances(stepDataPath, activeInstances);
+    const filtered = filterStepDataByInstances(stepDataPath, activeInstances);
+    stepDataPath = filtered.stepDataPath;
+    const availableInstances = filtered.availableInstances;
+
+    const missingInstances = activeInstances.filter(inst => !availableInstances.includes(inst));
+    if (missingInstances.length > 0) {
+      console.warn(`[runOrchestrator] No data rows found for instances [${missingInstances.join(', ')}] in sheet ${dataSheet}; they will be skipped.`);
+    }
+
+    activeInstances = activeInstances.filter(inst => availableInstances.includes(inst));
+    dataRowId = activeInstances.length > 0 ? activeInstances.join(',') : step.dataRowId;
+  }
+
+  if (activeInstances.length === 0) {
+    console.warn(`[runOrchestrator] No active instances with available data for ${file}; skipping this step.`);
+    const skippedResults = {};
+    for (const inst of requestedInstances) {
+      skippedResults[inst] = {
+        status: 'skipped',
+        error: `No data row found for instance ${inst} in sheet ${dataSheet}`,
+        startTime: new Date(stepStart).toISOString(),
+        endTime: new Date().toISOString(),
+        durationMs: 0
+      };
+    }
+    const stepResult = {
+      spec: file,
+      dataSheet: dataSheet || null,
+      dataRowId: dataRowId != null ? String(dataRowId) : null,
+      exitCode: 0,
+      startTime: new Date(stepStart).toISOString(),
+      endTime: new Date().toISOString(),
+      durationMs: Date.now() - stepStart,
+      errorOutput: null,
+      instanceResults: skippedResults
+    };
+    addStepResults(run.runId, stepResult, skippedResults, requestedInstances);
+    const newFlowState = {
+      activeInstances: requestedInstances,
+      successfulInstances: [],
+      instanceOutputs: flowState.instanceOutputs || {}
+    };
+    setFlowInstances(suiteName, requestedInstances, [], newFlowState.instanceOutputs);
+    return { stepResult, newFlowState };
   }
 
   if (stepDataPath) {
@@ -575,8 +712,9 @@ function main() {
     process.exit(1);
   }
 
-  // Clear shared state so each orchestrated run starts fresh.
-  if (fs.existsSync(sharedStateFile)) fs.unlinkSync(sharedStateFile);
+  // Reset transaction state in shared state so each orchestrated run starts fresh.
+  // The file itself is preserved because other flows may need account/CIF data.
+  resetSuiteSharedState(suiteName);
 
   cleanReports();
 
@@ -600,17 +738,30 @@ function main() {
       continue;
     }
 
-    // Each step uses its own configured dataRowId (Excel Enabled = Y), falling back
-    // to the instances that succeeded in the previous step. This lets downstream
-    // specs explicitly skip instances whose upstream flow failed and report them
-    // as SKIPPED / Upstream Flow Failed.
-    const stepInstances = step.dataRowId
-      ? parseInstances(step.dataRowId)
-      : flowState.successfulInstances.slice();
+    // Downstream verification specs depend on the previous posting step's
+    // successful instances. Posting specs are independent and run with their own
+    // dataRowId, so they should not be intersected with prior posting results.
+    const isVerificationStep =
+      String(step.spec || '').toLowerCase().includes('verification') ||
+      step.sharedStateIn === 'transactionId';
+    let stepInstances;
+    if (isVerificationStep) {
+      stepInstances = step.dataRowId
+        ? parseInstances(step.dataRowId)
+        : flowState.successfulInstances.slice();
+      if (flowState.successfulInstances.length > 0 && stepInstances.length > 0) {
+        const successful = new Set(flowState.successfulInstances);
+        stepInstances = stepInstances.filter(inst => successful.has(inst));
+      }
+    } else {
+      stepInstances = step.dataRowId
+        ? parseInstances(step.dataRowId)
+        : flowState.successfulInstances.slice();
+    }
 
     if (stepInstances.length === 0) {
-      console.warn(`[runOrchestrator] No active instances left for ${file}; skipping remaining steps.`);
-      break;
+      console.warn(`[runOrchestrator] No active instances for ${file}; skipping this step.`);
+      continue;
     }
 
     const childEnv = {

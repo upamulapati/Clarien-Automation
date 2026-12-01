@@ -5,20 +5,11 @@ import { loginToFinacle } from '../../helpers/finacleSetup';
 import { captureEvidence } from '../../helpers/evidence';
 import { CREDENTIALS } from '../../../data/credentials';
 import { DEFAULT_CUSTOMER } from '../../config/testData';
-import { recordTransactionId } from '../../helpers/sharedState';
+import { recordTransactionId, updateSharedState } from '../../helpers/sharedState';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 
-const STEP: any = TRANSFER_DATA[0]?.data ?? {};
-const MAKER = CREDENTIALS.verifierCredentials;
-const VERIFIER = CREDENTIALS.credentials;
-const ACCOUNT_ID = STEP.debitAccount ?? STEP.accountId ?? '6000197087';
-const CURRENCY = STEP.currency ?? 'BMD';
-const AMOUNT = STEP.amount ?? '100.00';
-const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType ?? 'C/NP - Cash/Normal Payment';
-const SOL_ID = STEP.solId ?? DEFAULT_CUSTOMER.solId;
-const MENU_CODE = STEP.menuCode ?? 'HCASHWD';
-const PART_TRAN_TYPE = STEP.partTranType ?? 'D';
-const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+const MAKER = CREDENTIALS.credentials;
+const VERIFIER = CREDENTIALS.verifierCredentials;
 
 test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
   test.use({ ignoreHTTPSErrors: true, actionTimeout: 30000 });
@@ -27,12 +18,36 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
     test.setTimeout(600000);
   });
 
-  test('HCASHWD - post and verify cash withdrawal', async ({ page }) => {
-    // Step 1-2: Login and invoke HCASHWD.
+  let matchedCount = 0;
+  for (const [index, stepDef] of TRANSFER_DATA.entries()) {
+    const CASH_ROW: any = stepDef;
+    const STEP: any = CASH_ROW.data ?? {};
+    if (['cashWithdrawalSave', 'cashWithdrawalModify', 'cashWithdrawalVerify'].includes(STEP.testType)) continue;
+    if (STEP.testType !== 'cashWithdrawal' && STEP.menuCode !== 'HCASHWD') continue;
+    matchedCount++;
+
+    const ACCOUNT_ID = STEP.debitAccount;
+    const CURRENCY = STEP.currency;
+    const AMOUNT = STEP.debitAmount;
+    const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType;
+    const SOL_ID = STEP.solId;
+    const MENU_CODE = STEP.menuCode;
+    const PART_TRAN_TYPE = STEP.partTranType;
+    const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+    const DENOM_VALUE = STEP.denominationValue ?? '';
+    const DENOM_QTY = STEP.denominationQuantity ?? '';
+
+    test(`HCASHWD - post and verify cash withdrawal (${STEP.testType || MENU_CODE || index + 1})`, async ({ page }) => {
+    // Step 1: Login to finacle.
     const { homePage } = await loginToFinacle(page, MAKER.username, MAKER.password);
     const cash = new CashTransactionPage(page);
 
-    await cash.invokeCashMenu(MENU_CODE);
+    // Step 2: Pre-validate the debit account in HACLINQ before opening HCASHWD.
+    await cash.selectCoreServer();
+    await cash.performHaclinqPreValidation([ACCOUNT_ID]);
+
+    // Step 3: Invoke HCASHWD.
+    await cash.invokeCashMenu(MENU_CODE, SOL_ID);
     await captureEvidence(page, 'HCASHWD menu invoked', { accountId: ACCOUNT_ID, amount: AMOUNT, ccy: CURRENCY });
 
     // Step 3-5: Add function, transaction type, then Go.
@@ -57,7 +72,10 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
 
     // Step 8-9: Denomination and OK.
     await cash.clickDenomination();
-    await cash.fillDenomination(AMOUNT);
+    await cash.fillDenomination(AMOUNT, {
+      value: DENOM_VALUE,
+      quantity: DENOM_QTY,
+    });
     await cash.clickOk();
 
     // Step 10: Post.
@@ -90,10 +108,18 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
 
     if (transactionId) {
       recordTransactionId(transactionId);
+      updateSharedState((state: any) => {
+        if (!state.transactionByInstance) state.transactionByInstance = {};
+        state.transactionByInstance[String(CASH_ROW.instance ?? '')] = transactionId;
+      });
     }
 
     // Acknowledge the confirmation screen.
     await cash.clickOk();
+
+    // Post-HTM HACLINQ verification for the debited account.
+    await cash.performHaclinqPostValidationForAccount(ACCOUNT_ID, AMOUNT, 'Debit', transactionId ?? undefined);
+
     await homePage.logout();
 
     // Step 11-15: Verifier login and verify.
@@ -102,7 +128,7 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
       VERIFIER.username,
       VERIFIER.password
     );
-    await cash.invokeCashMenu(MENU_CODE);
+    await cash.invokeCashMenu(MENU_CODE, SOL_ID);
     await cash.selectFunction('V');
     await cash.enterTransactionId(transactionId!);
     await cash.clickGo();
@@ -127,6 +153,11 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
     await captureEvidence(page, 'HCASHWD verified', { transactionId, verifyMessage });
     await verifierHomePage.logout();
   });
+  }
+
+  if (matchedCount === 0) {
+    test.skip('No cash-withdrawal rows configured in TransferMaintenanceData', () => {});
+  }
 
   // === STRICT ASSERTIONS INJECTION ===
   test.afterEach(async ({ page }) => {
