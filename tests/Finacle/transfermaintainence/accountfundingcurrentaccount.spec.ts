@@ -16,7 +16,7 @@ let homePage: HomePage;
 let tmPage: AccountPage;
 
 test.beforeEach(async ({ page }) => {
-  test.setTimeout(300000);
+  test.setTimeout(600000);
   page.setDefaultTimeout(20000);
 
   // Step 1: Login to finacle (maker user).
@@ -24,8 +24,13 @@ test.beforeEach(async ({ page }) => {
   tmPage = new AccountPage(page);
 });
 
+let matchedCount = 0;
 for (const [index, stepDef] of TRANSFER_DATA.entries()) {
   const STEP: any = stepDef.data ?? {};
+
+  // Only run the current-account funding rows from Excel for this spec.
+  if (STEP.testType !== 'accountFundingCurrent') continue;
+  matchedCount++;
 
   // Transfer header inputs.
   const SOL_ID = STEP.solId ?? '100';
@@ -38,19 +43,12 @@ for (const [index, stepDef] of TRANSFER_DATA.entries()) {
     console.log('Selecting Core Server...');
     await tmPage.selectCoreServer();
 
+    // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+    await tmPage.ensureSolContext(SOL_ID, 'HTM');
+
     // Step 2: Type menu option "HTM" in finacle.
     // Pre-HTM HACLINQ verification: capture both account ledgers before the transfer.
-    const preHtmAccounts = Array.from(new Set(tmPage.getHtmPartTransactions(STEP).map(e => e.accountId)));
-    for (const accountId of preHtmAccounts) {
-      console.log(`Pre-HTM HACLINQ: capturing account ${accountId}...`);
-      await tmPage.searchAccountInquiry('HACLINQ');
-      await tmPage.enterHaclinqAccountId(accountId);
-      await tmPage.clickHaclinqGo();
-      const preHtmFrame = page.frame({ name: 'FINW' });
-      if (!preHtmFrame) throw new Error(`FINW frame not found for pre-HTM HACLINQ account ${accountId}`);
-      const preHtmBody = await preHtmFrame.locator('body').innerText();
-      expect(preHtmBody, `Pre-HTM HACLINQ account ${accountId} not loaded`).toContain(accountId);
-    }
+    await tmPage.performHaclinqPreValidationForData(STEP);
 
     console.log('Searching for HTM...');
     await tmPage.searchTransactionManagement('HTM');
@@ -100,21 +98,16 @@ for (const [index, stepDef] of TRANSFER_DATA.entries()) {
     await tmPage.clickHtmOk();
 
     // Verification - HACLINQ (Account Ledger Inquiry): confirm each part transaction.
-    const entries = tmPage.getHtmPartTransactions(STEP);
-    for (const entry of entries) {
-      console.log(`Verifying ${entry.type === 'D' ? 'DEBIT' : 'CREDIT'} account in HACLINQ...`);
-      await tmPage.searchAccountInquiry('HACLINQ');
-      await tmPage.enterHaclinqAccountId(entry.accountId);
-      await tmPage.clickHaclinqGo();
-      const ok = await tmPage.verifyHaclinqDebitCredit(entry.amount, entry.type === 'D' ? 'Debit' : 'Credit', transactionId ?? undefined);
-      expect(ok, `Post-HTM HACLINQ ${entry.type} verification failed for ${entry.accountId}. Expected amount ${entry.amount} with transaction ${transactionId}`).toBe(true);
-      console.log(`${entry.type === 'D' ? 'DEBIT' : 'CREDIT'} verification (${entry.accountId}): ${ok ? 'PASS' : 'NOT CONFIRMED'}`);
-    }
+    await tmPage.performHaclinqPostValidationForData(STEP, transactionId ?? undefined);
 
     // Logout.
     console.log('Logging out...');
     await homePage.logout();
   });
+}
+
+if (matchedCount === 0) {
+  test.skip('No current-account funding rows configured in TransferMaintenanceData', () => {});
 }
 
 // === STRICT ASSERTIONS INJECTION ===

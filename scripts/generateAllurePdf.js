@@ -10,6 +10,7 @@ const onlyFilter = onlyIndex !== -1 ? args[onlyIndex + 1] : '';
 const RESULTS_DIR = path.resolve('reports', 'allureReports');
 const OUTPUT_DIR = path.resolve('reports');
 const LAST_RUN_FILE = path.join(OUTPUT_DIR, '.last-run.json');
+const EXECUTION_RESULTS_FILE = path.join(OUTPUT_DIR, 'execution-results.json');
 const TEST_ORDER_FILE = path.resolve(__dirname, '../tests/config/testOrder.json');
 
 const SP_REGEX = /\[SP#\d+\]/i;
@@ -135,6 +136,42 @@ function formatDuration(start, stop) {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+function normalizeStatus(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'success') return 'passed';
+  if (s === 'failure') return 'failed';
+  if (s === 'broken') return 'failed';
+  if (s === 'SKIPPED'.toLowerCase()) return 'skipped';
+  if (s === 'no results') return 'unknown';
+  if (['passed', 'failed', 'skipped', 'unknown'].includes(s)) return s;
+  return s || 'unknown';
+}
+
+function buildExecutionFallback() {
+  try {
+    if (!fs.existsSync(EXECUTION_RESULTS_FILE)) return null;
+    const data = JSON.parse(fs.readFileSync(EXECUTION_RESULTS_FILE, 'utf8'));
+    const runs = Array.isArray(data.runs) ? data.runs : [];
+    if (runs.length === 0) return null;
+    const run = runs[runs.length - 1];
+    const suiteName = run.flowName || 'Execution';
+    const instances = Array.isArray(run.instanceSummary) ? run.instanceSummary : [];
+    if (instances.length === 0) return null;
+    const results = instances.map(inst => ({
+      name: `${suiteName} - Instance ${inst.instanceId}`,
+      status: normalizeStatus(inst.status),
+      start: inst.startTime ? new Date(inst.startTime).getTime() : null,
+      stop: inst.endTime ? new Date(inst.endTime).getTime() : null,
+      statusDetails: { message: inst.error || inst.upstreamError || '' },
+      labels: [{ name: 'suite', value: suiteName }]
+    }));
+    return { suiteName, results };
+  } catch (e) {
+    console.warn(`[generateAllurePdf] Could not load execution results fallback: ${e.message}`);
+    return null;
+  }
+}
+
 function formatLogContent(text) {
   const lines = text.split('\n');
   return lines
@@ -186,8 +223,8 @@ const EXTRA_SCREENSHOT_DIRS = [
   path.resolve('test-results-temp')
 ];
 
-function collectExtraScreenshots(startTime, endTime) {
-  const out = [];
+function collectExtraScreenshots(startTime, endTime, seenImageHashes = new Set(), maxCount = 20) {
+  const candidates = [];
   const bufferMs = 5 * 60 * 1000;
   const minTime = startTime ? startTime - bufferMs : 0;
   const maxTime = endTime ? endTime + bufferMs : Infinity;
@@ -196,18 +233,39 @@ function collectExtraScreenshots(startTime, endTime) {
     function walk(d) {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const p = path.join(d, e.name);
-        if (e.isDirectory()) walk(p);
-        else if (e.name.toLowerCase().endsWith('.png')) {
+        if (e.isDirectory()) {
+          // Allure/evidence attachments are already rendered from the result JSON.
+          // Only collect genuine Playwright auto-screenshots from the test run folder.
+          if (e.name === 'attachments') return;
+          walk(p);
+        } else if (e.name.toLowerCase().endsWith('.png')) {
+          // Skip evidence files that are already attached to Allure results.
+          const base = e.name.toLowerCase();
+          if (base.startsWith('evidence-')) return;
+          if (base.includes('attachment')) return;
           try {
             const mtime = fs.statSync(p).mtime.getTime();
-            if (mtime >= minTime && mtime <= maxTime) out.push(p);
+            if (mtime >= minTime && mtime <= maxTime) candidates.push({ p, mtime });
           } catch (_) {}
         }
       }
     }
     walk(dir);
   }
-  return out.sort();
+  // Prefer the newest/most-relevant extras and never include exact duplicates.
+  candidates.sort((a, b) => b.mtime - a.mtime);
+  const out = [];
+  for (const { p } of candidates) {
+    if (out.length >= maxCount) break;
+    try {
+      const file = fs.readFileSync(p);
+      const hash = crypto.createHash('sha256').update(file).digest('hex');
+      if (seenImageHashes.has(hash)) continue;
+      seenImageHashes.add(hash);
+      out.push({ path: p, b64: file.toString('base64'), hash });
+    } catch (_) {}
+  }
+  return out;
 }
 
 function getAttachmentContent(att) {
@@ -270,7 +328,7 @@ function renderImageAttachment(att, data, status, index, b64, discoveredCifId = 
   </div>`;
 }
 
-function renderTest(result) {
+function renderTest(result, seenImageHashes = new Set()) {
   const title = escapeHtml(result.name || 'Unnamed test');
   const suite = getLabel(result, 'suite') || 'Unknown suite';
   const duration = formatDuration(result.start, result.stop);
@@ -286,7 +344,6 @@ function renderTest(result) {
     dataByStep.set(step, parseDataAttachment(d));
   }
 
-  const seenImageHashes = new Set();
   let imgHtml = '';
   let stepNumber = 0;
   for (const img of images) {
@@ -357,11 +414,14 @@ function detectLatestRun(parsed) {
 
 function renderExtraScreenshots(files) {
   if (!files || !files.length) return '';
-  const items = files.map(file => {
+  let index = 0;
+  const items = files.map(fileObj => {
     try {
-      const b64 = fs.readFileSync(file).toString('base64');
+      const file = fileObj.path || fileObj;
+      const b64 = fileObj.b64 || fs.readFileSync(file).toString('base64');
       const caption = path.relative(process.cwd(), file);
-      return `<div class="attachment screenshot"><img src="data:image/png;base64,${b64}" alt="${escapeHtml(caption)}" /><div class="screenshot-caption">Extra: ${escapeHtml(caption)}</div></div>`;
+      index++;
+      return `<div class="attachment screenshot"><div class="screenshot-step">Extra ${index}</div><img src="data:image/png;base64,${b64}" alt="${escapeHtml(caption)}" /><div class="screenshot-caption">Extra: ${escapeHtml(caption)}</div></div>`;
     } catch (e) { return ''; }
   }).filter(Boolean).join('');
   if (!items) return '';
@@ -400,15 +460,18 @@ function renderDashboard(results, suiteName = 'Allure', specFiles = null) {
 }
 
 async function main() {
+  let fallbackMode = false;
+  let allFiles = [];
+  let fallbackData = null;
+
   if (!fs.existsSync(RESULTS_DIR)) {
-    console.error(`Allure results directory not found: ${RESULTS_DIR}`);
-    process.exit(1);
+    console.warn(`Allure results directory not found: ${RESULTS_DIR}`);
+  } else {
+    allFiles = fs.readdirSync(RESULTS_DIR).filter(f => f.endsWith('-result.json'));
   }
 
-  const allFiles = fs.readdirSync(RESULTS_DIR).filter(f => f.endsWith('-result.json'));
   if (allFiles.length === 0) {
-    console.error(`No allure result files found in ${RESULTS_DIR}`);
-    process.exit(1);
+    console.warn(`No allure result files found in ${RESULTS_DIR}`);
   }
 
   const parsed = allFiles.map(file => {
@@ -446,8 +509,9 @@ async function main() {
       if (Array.isArray(sourceSpecs) && sourceSpecs.length) {
         const suiteFiles = new Set(sourceSpecs);
         const startTime = typeof manifest.startTime === 'number' ? manifest.startTime : 0;
-        const relevant = parsed.filter(p => suiteFiles.has(getPackageFile(p.result)) && p.mtime >= startTime);
-        selectedFiles = relevant.map(p => p.file);
+        const relevant = parsed.filter(p => suiteFiles.has(getPackageFile(p.result)) && p.mtime >= startTime)
+          .sort((a, b) => (a.start || a.mtime) - (b.start || b.mtime));
+        selectedFiles = detectLatestRun(relevant);
         if (selectedFiles.length > 0) {
           console.log(`Using suite ${manifest.suite}: ${selectedFiles.length} result(s)`);
         }
@@ -471,20 +535,29 @@ async function main() {
     console.log(`Filtered by "${onlyFilter}": ${selectedFiles.length} result(s)`);
   }
 
-  const results = selectedFiles
+  let results = selectedFiles
     .map(f => parsed.find(p => p.file === f).result)
     .sort((a, b) => (a.start || 0) - (b.start || 0));
 
   if (!results.length) {
-    console.error('No allure results matched the selected run. Run the tests before generating the report.');
+    fallbackData = buildExecutionFallback();
+    if (fallbackData && fallbackData.results.length) {
+      results = fallbackData.results;
+      fallbackMode = true;
+      console.log(`Using execution results fallback: ${results.length} result(s)`);
+    }
+  }
+
+  if (!results.length) {
+    console.error('No allure results or execution results available to generate a report.');
     process.exit(1);
   }
 
-  const hasActionableResults = results.some(r => r.status && !['skipped', 'unknown'].includes(r.status));
-  if (!hasActionableResults) {
-    console.error('The selected run produced only skipped/unknown test results.');
-    console.error('This usually means the Playwright run was cancelled or did not execute any tests. Re-run to completion before generating the report.');
-    process.exit(1);
+  if (!fallbackMode) {
+    const hasActionableResults = results.some(r => r.status && !['skipped', 'unknown'].includes(r.status));
+    if (!hasActionableResults) {
+      console.warn('The selected run produced only skipped/unknown test results. A PDF will still be generated from the available results.');
+    }
   }
 
   const generated = (() => {
@@ -501,18 +574,38 @@ async function main() {
   const m = s.match(/(\d{2})\/(\d{2})\/(\d{4}), (\d{2}:\d{2}:\d{2})/);
   return m ? `${m[3]}-${m[1]}-${m[2]} ${m[4]}` : s;
 })();
-  const suiteName = resolveSuiteName(results);
-  const cifId = extractCifId(results);
+  let suiteName = fallbackMode ? fallbackData.suiteName : resolveSuiteName(results);
+  const cifId = fallbackMode ? '' : extractCifId(results);
   const outputName = onlyFilter
     ? onlyFilter.replace(/[^a-z0-9]+/gi, ' ').trim()
     : suiteName;
   const cifSuffix = cifId ? `_CIF_${cifId}` : '';
   const OUTPUT_HTML = path.join(OUTPUT_DIR, `${outputName}${cifSuffix}_report.html`);
   const OUTPUT_PDF = path.join(OUTPUT_DIR, `${outputName}${cifSuffix}_report.pdf`);
-  const testsHtml = results.map(renderTest).join('');
+
+  // Avoid regenerating the PDF if inputs have not changed since the last run.
+  let newestInput = 0;
+  for (const file of allFiles) {
+    try { newestInput = Math.max(newestInput, fs.statSync(path.join(RESULTS_DIR, file)).mtimeMs); } catch (_) {}
+  }
+  if (fs.existsSync(LAST_RUN_FILE)) {
+    try { newestInput = Math.max(newestInput, fs.statSync(LAST_RUN_FILE).mtimeMs); } catch (_) {}
+  }
+  if (fallbackMode && fs.existsSync(EXECUTION_RESULTS_FILE)) {
+    try { newestInput = Math.max(newestInput, fs.statSync(EXECUTION_RESULTS_FILE).mtimeMs); } catch (_) {}
+  }
+  // Regenerate if the generator script itself is updated.
+  try { newestInput = Math.max(newestInput, fs.statSync(__filename).mtimeMs); } catch (_) {}
+  if (fs.existsSync(OUTPUT_PDF) && fs.statSync(OUTPUT_PDF).mtimeMs >= newestInput) {
+    console.log(`PDF report is up-to-date: ${OUTPUT_PDF}`);
+    return;
+  }
+
+  const seenImageHashes = new Set();
+  const testsHtml = results.map(r => renderTest(r, seenImageHashes)).join('');
   const runStart = Math.min(...results.map(r => r.start || 0));
   const runStop = Math.max(...results.map(r => r.stop || 0));
-  const extraScreenshots = collectExtraScreenshots(runStart, runStop);
+  const extraScreenshots = collectExtraScreenshots(runStart, runStop, seenImageHashes, 20);
   const extraSectionHtml = renderExtraScreenshots(extraScreenshots);
   const dashboardHtml = renderDashboard(results);
   const pageTitle = `${suiteName} Test Report (PDF)`;

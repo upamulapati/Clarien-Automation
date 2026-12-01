@@ -1957,18 +1957,45 @@ export class ServicePackPage {
     }
   }
 
-  async servicePackHACLISpValidation(): Promise<{
+  async servicePackHACLISpValidation(data: any = {}): Promise<{
     transactionId: string;
     postStatus: string;
     verificationMessage: string;
     narrativeText: string;
     transactionParticulars: string;
   }> {
-    const DEBIT_ACCOUNT = '7710003367';
-    const CREDIT_ACCOUNT = '7500001466';
-    const AMOUNT = '10';
-    const PARTICULARS = '97641729028233336600649784541940358693703477299215';
-    const PARTICULAR_CODE = '001';
+    const SOL_ID = data.solId ?? DEFAULT_CUSTOMER.solId;
+    const DEBIT_ACCOUNT =
+      data.debitAccount ?? data.debits?.[0]?.accountId ?? '';
+    const CREDIT_ACCOUNT =
+      data.creditAccount ??
+      data.debits?.[0]?.credits?.[0]?.accountId ??
+      data.credits?.[0]?.accountId ??
+      '';
+    const AMOUNT =
+      data.amount ??
+      data.debitAmount ??
+      data.debits?.[0]?.amount ??
+      '10';
+    const PARTICULARS =
+      data.transactionParticulars ??
+      data.debitTransactionParticulars ??
+      data.debits?.[0]?.transactionParticulars ??
+      '';
+    const PARTICULAR_CODE =
+      data.transactionParticularsCode ??
+      data.debitTransactionParticularsCode ??
+      '001';
+    const LIST_ALL_OPTIONS =
+      data.debitOptions ??
+      data.creditOptions ??
+      'L-LIST ALL PART TRANSACTIONS';
+
+    if (!DEBIT_ACCOUNT || !CREDIT_ACCOUNT || !AMOUNT || !PARTICULARS) {
+      throw new Error(
+        'servicePackHACLISpValidation requires debitAccount, creditAccount, amount and transactionParticulars from Excel'
+      );
+    }
 
     const assertNoHtmError = async (step: string) => {
       const status = await this.accountPage.getStatusMessage();
@@ -1989,12 +2016,17 @@ export class ServicePackPage {
     makerHomePage = await this.login(COMMON_DATA.credentials.username, COMMON_DATA.credentials.password);
     try {
       await this.accountPage.selectCoreServer();
+
+      // HCCS pre-validation and pre-HTM HACLINQ account checks.
+      await this.accountPage.ensureSolContext(SOL_ID, 'HTM');
+      await this.accountPage.performHaclinqPreValidation([DEBIT_ACCOUNT, CREDIT_ACCOUNT]);
+
       await this.accountPage.searchMenu('HTM');
       await this.page.waitForTimeout(3000);
 
-      // Step 3-5: Add / Customer Induced / Go
-      await this.accountPage.selectHtmFunction('A');
-      await this.accountPage.selectHtmTranTypeSubType('T/CI');
+      // Step 3-5: Add / Transaction Type SubType / Go
+      await this.accountPage.selectHtmFunction(data.functionOption ?? 'A');
+      await this.accountPage.selectHtmTranTypeSubType(data.tranTypeSubType ?? 'T/CI');
       await this.accountPage.clickHtmGo();
       await this.page.waitForTimeout(5000);
 
@@ -2004,6 +2036,7 @@ export class ServicePackPage {
       await this.accountPage.enterHtmAmount(AMOUNT, true);
       await this.selectHtmParticularCode(PARTICULAR_CODE);
       await this.accountPage.enterHtmParticulars(PARTICULARS);
+      await this.accountPage.setHtmPartTranFields({ options: LIST_ALL_OPTIONS });
       await this.accountPage.clickHtmValidate();
       await this.page.waitForTimeout(2000);
       await assertNoHtmError('Debit Validate');
@@ -2017,6 +2050,7 @@ export class ServicePackPage {
       await this.accountPage.enterHtmAmount(AMOUNT, true);
       await this.selectHtmParticularCode(PARTICULAR_CODE);
       await this.accountPage.enterHtmParticulars(PARTICULARS);
+      await this.accountPage.setHtmPartTranFields({ options: LIST_ALL_OPTIONS });
       await this.accountPage.clickHtmValidate();
       await this.page.waitForTimeout(2000);
       await assertNoHtmError('Credit Validate');
@@ -2038,6 +2072,15 @@ export class ServicePackPage {
 
       await this.accountPage.clickHtmOk();
       await this.page.waitForTimeout(2000);
+
+      // Post-HTM HACLINQ verification for the debit and credit accounts.
+      await this.accountPage.performHaclinqPostValidation(
+        [
+          { accountId: DEBIT_ACCOUNT, amount: AMOUNT, type: 'D' },
+          { accountId: CREDIT_ACCOUNT, amount: AMOUNT, type: 'C' },
+        ],
+        transactionId
+      );
 
       await makerHomePage.logout();
     } catch (e) {
@@ -2458,22 +2501,31 @@ export class ServicePackPage {
     }
   }
 
-  async servicePackHADVCValidation(): Promise<{
+  async servicePackHADVCValidation(data: any = {}): Promise<{
     reportGenerated: boolean;
     criteriaFlushed: boolean;
     reportScreenshot: string | null;
     resetScreenshot: string | null;
     message: string | null;
   }> {
+    const FROM_ACCOUNT_ID = data.fromAccountId ?? '';
+    const FROM_DATE = data.fromDate ?? '';
+    const SOL_ID = data.solId ?? DEFAULT_CUSTOMER.solId;
+
+    if (!FROM_ACCOUNT_ID || !FROM_DATE) {
+      throw new Error('servicePackHADVCValidation requires fromAccountId and fromDate from Excel');
+    }
+
     const homePage = await this.login(COMMON_DATA.credentials.username, COMMON_DATA.credentials.password);
     let reportScreenshot: string | null = null;
     let resetScreenshot: string | null = null;
 
     try {
-      const FROM_ACCOUNT_ID = '7500001466';
-      const FROM_DATE = '01-07-2026';
-
       await this.accountPage.selectCoreServer();
+
+      // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+      await this.accountPage.ensureSolContext(SOL_ID, 'HADVC');
+
       await this.accountPage.searchMenu('HADVC');
       await this.page.waitForTimeout(3000);
 

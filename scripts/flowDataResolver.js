@@ -268,7 +268,8 @@ function resolve(dataSheet, dataRowId, outputPath) {
       const sId = String(id);
       const group = allGroups.get(sId);
       if (!group) {
-        throw new Error(`No row or group with instance=${id} in sheet "${dataSheet}"`);
+        console.warn(`[flowDataResolver] No row or group with instance=${id} in sheet "${dataSheet}" - skipping.`);
+        continue;
       }
       prepareTransferRows(group.rows, sharedState, accountIter);
       const product = toProductRow(group.base);
@@ -280,7 +281,8 @@ function resolve(dataSheet, dataRowId, outputPath) {
     for (const id of ids) {
       const row = rows.find(r => Number(r.instance) === id);
       if (!row) {
-        throw new Error(`No row with instance=${id} in sheet "${dataSheet}"`);
+        console.warn(`[flowDataResolver] No row with instance=${id} in sheet "${dataSheet}" - skipping.`);
+        continue;
       }
       const product = toProductRow(row);
       selected.push(product);

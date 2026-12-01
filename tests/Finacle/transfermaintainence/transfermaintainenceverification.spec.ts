@@ -17,18 +17,36 @@ const CONFIG = {
   timeouts: CRM_TEST_DATA.common.timeouts,
 };
 
-// Transaction IDs: verify the transactions for the configured transfer instance(s).
-const byInstance = (getSharedValue<any>('transactionByInstance') ?? {}) as Record<string, string>;
-const fallbackId = getSharedValue<string>('transactionId') ??
-  (getTransactionIds().length ? getTransactionIds()[getTransactionIds().length - 1] : '');
-const VERIFICATION_ITEMS = TRANSFER_DATA.length
-  ? TRANSFER_DATA.map((stepDef: any, i: number) => {
-      const instance = String(stepDef.instance ?? stepDef.data?.instance ?? i + 1);
-      const id = byInstance[instance] || fallbackId || '';
-      return { instance, id };
-    }).filter((item: any) => item.id)
-  : [{ instance: '1', id: fallbackId || '' }];
-if (VERIFICATION_ITEMS.length) console.log(`[SharedState] Verifying transaction IDs: ${VERIFICATION_ITEMS.map((i: any) => `${i.instance}=${i.id}`).join(', ')}`);
+// Resolve verification items at test runtime so they reflect the current run's posting
+// results. Module-scope reads can pick up stale IDs left by previous runs.
+function getVerificationItems(): { instance: string; id: string; data: any }[] {
+  const byInstance = (getSharedValue<any>('transactionByInstance') ?? {}) as Record<string, string>;
+  const suiteName = process.env.SUITE_NAME || 'transferMaintenance';
+  const suiteState = (getSharedValue<any>(suiteName) ?? {}) as any;
+  const targetInstances = process.env.INSTANCES
+    ? new Set(process.env.INSTANCES.split(',').map((s: string) => s.trim()).filter(Boolean))
+    : null;
+
+  const items = TRANSFER_DATA.length
+    ? TRANSFER_DATA.map((stepDef: any, i: number) => {
+        const instance = String(stepDef.instance ?? stepDef.data?.instance ?? i + 1);
+        const id = byInstance[instance] || '';
+        return { instance, id, data: stepDef.data ?? {} };
+      })
+    : [{ instance: '1', id: Object.values(byInstance)[0] as string || '', data: {} }];
+
+  return items.filter((item: any) => {
+    if (targetInstances && !targetInstances.has(item.instance)) return false;
+    if (!item.id) return false;
+    // When running under the orchestrator, only verify instances whose upstream posting succeeded.
+    const status = suiteState?.instances?.[item.instance]?.status;
+    if (status != null && status !== 'passed') {
+      console.log(`[transferMaintenance verification] Skipping instance ${item.instance} because posting status is ${status}`);
+      return false;
+    }
+    return true;
+  });
+}
 
 
 test.describe('Transfer Maintenance - Verification', () => {
@@ -48,53 +66,83 @@ test.describe('Transfer Maintenance - Verification', () => {
   });
 
   // HTM (V - Verify) — Authorise/verify each transfer posted by the maker, one by one.
-  for (const [index, item] of VERIFICATION_ITEMS.entries()) {
-    const TRANSACTION_ID = item.id;
-    test(`HTM - transfer maintenance verification (${item.instance ?? index + 1})`, async ({ page }) => {
-      expect(TRANSACTION_ID, 'Transaction ID must be available for verification').toBeTruthy();
+  // Items are resolved at runtime so they reflect the transaction IDs written by the
+  // posting specs in this run, not stale values loaded at module scope.
+  test('HTM - transfer maintenance verification', async ({ page }) => {
+    const VERIFICATION_ITEMS = getVerificationItems();
+    if (VERIFICATION_ITEMS.length === 0) {
+      test.skip(true, 'No transaction IDs available for verification');
+      return;
+    }
+    console.log(`[SharedState] Verifying transaction IDs: ${VERIFICATION_ITEMS.map((i: any) => `${i.instance}=${i.id}`).join(', ')}`);
 
-      console.log(`Verifying transaction: ${TRANSACTION_ID}`);
+    for (const item of VERIFICATION_ITEMS) {
+      const TRANSACTION_ID = item.id;
+      const stepData = item.data ?? {};
+      const STEP_SOL_ID = stepData.solId ?? '100';
 
-      // Step 1: Select "core server" from the solution drop down.
-      console.log('Selecting Core Server...');
-      await tmPage.selectCoreServer();
+      await test.step(`Verify instance ${item.instance} (${TRANSACTION_ID})`, async () => {
+        expect(TRANSACTION_ID, 'Transaction ID must be available for verification').toBeTruthy();
 
-      // Step 2: Type menu option "HTM" in finacle.
-      console.log('Searching for HTM...');
-      await tmPage.searchTransactionManagement('HTM');
-      await page.waitForTimeout(3000);
+        console.log(`Verifying transaction: ${TRANSACTION_ID}`);
 
-      // Step 3: Function - V - Verify.
-      console.log('Selecting Verify function...');
-      await tmPage.selectHtmFunction('V');
+        // Step 1: Select "core server" from the solution drop down.
+        console.log('Selecting Core Server...');
+        await tmPage.selectCoreServer();
 
-      // Step 4: Enter the transaction ID generated during posting.
-      console.log('Entering transaction ID to verify...');
-      await tmPage.enterHtmTransactionId(TRANSACTION_ID);
+        // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+        await tmPage.ensureSolContext(STEP_SOL_ID, 'HTM');
 
-      // Step 5: Transaction date - today's date (usually defaulted).
-      console.log('Entering transaction date...');
-      await tmPage.enterHtmTransactionDate(await getApplicationDate(page));
+        // Pre-verify HACLINQ verification for the debit/credit accounts.
+        await tmPage.performHaclinqPreValidationForData(stepData);
 
-      // Load the transaction into the verification screen.
-      console.log('Clicking Go button...');
-      await tmPage.clickHtmGo();
-      await page.waitForTimeout(3000);
+        // Step 2: Type menu option "HTM" in finacle.
+        console.log('Searching for HTM...');
+        await tmPage.searchTransactionManagement('HTM');
+        await page.waitForTimeout(3000);
 
-      // Step 6: Click Submit - the transaction gets authorised/verified.
-      console.log('Clicking Submit button...');
-      await tmPage.clickHtmSubmit();
+        // Step 3: Function - V - Verify.
+        console.log('Selecting Verify function...');
+        await tmPage.selectHtmFunction('V');
 
-      // Dismiss any Warning & Exception popup raised on submit.
-      await tmPage.acceptWarningPopup();
+        // Step 4: Enter the transaction ID generated during posting.
+        console.log('Entering transaction ID to verify...');
+        await tmPage.enterHtmTransactionId(TRANSACTION_ID);
 
-      console.log(`=== VERIFIED TRANSACTION ID: ${TRANSACTION_ID} ===`);
+        // Step 5: Transaction date - today's date (usually defaulted).
+        console.log('Entering transaction date...');
+        await tmPage.enterHtmTransactionDate(await getApplicationDate(page));
 
-      // Logout.
-      console.log('Logging out...');
-      await homePage.logout();
-    });
-  }
+        // Load the transaction into the verification screen.
+        console.log('Clicking Go button...');
+        await tmPage.clickHtmGo();
+        await page.waitForTimeout(3000);
+
+        // Skip verification if the transaction was already verified.
+        const goStatus = await tmPage.getStatusMessage();
+        const alreadyVerified = goStatus && /already verified|E4914/i.test(goStatus);
+        if (alreadyVerified) {
+          console.log(`Transaction ${TRANSACTION_ID} is already verified; skipping Submit. Status: ${goStatus}`);
+        } else {
+          // Step 6: Click Submit - the transaction gets authorised/verified.
+          console.log('Clicking Submit button...');
+          await tmPage.clickHtmSubmit();
+
+          // Dismiss any Warning & Exception popup raised on submit.
+          await tmPage.acceptWarningPopup();
+
+          console.log(`=== VERIFIED TRANSACTION ID: ${TRANSACTION_ID} ===`);
+        }
+
+        // Post-verify HACLINQ verification for the debit/credit accounts.
+        await tmPage.performHaclinqPostValidationForData(stepData, TRANSACTION_ID);
+      });
+    }
+
+    // Logout.
+    console.log('Logging out...');
+    await homePage.logout();
+  });
 });
 
 // === STRICT ASSERTIONS INJECTION ===

@@ -1,10 +1,10 @@
 {
   "credentials": {
-    "username": "finacletest1",
+    "username": "finacletest18",
     "password": "clarien@123"
   },
   "secondCredentials": {
-    "username": "finacletest14",
+    "username": "finacletest13",
     "password": "Infy@123"
   },
   "thirdCredentials": {
@@ -12,7 +12,7 @@
     "password": "Infy@123"
   },
   "verifierCredentials": {
-    "username": "finacletest14",
+    "username": "finacletest13",
     "password": "Infy@123"
   },
   "savingsModificationCredentials": {
@@ -374,5 +374,21 @@
       "htm": "HTM",
       "hcaac": "HCAAC"
     }
+  },
+  "lienMaintenance": {
+    "accountId": "7710003367",
+    "newLienAmount": "100",
+    "fromEffectiveDate": "today",
+    "expiryDate": "26-11-2028",
+    "lienReason": "007",
+    "requestedBy": "CUSTOMER",
+    "contactNo": "9876554321",
+    "moduleType": "U",
+    "listLiens": "Both",
+    "menuOption": "HALM",
+    "addFunction": "A",
+    "verifyFunction": "V",
+    "successAddMessagePattern": "Record added successfully",
+    "successVerifyMessagePattern": "Record verified successfully"
   }
 }

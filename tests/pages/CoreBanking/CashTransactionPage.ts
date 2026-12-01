@@ -28,19 +28,44 @@ export class CashTransactionPage {
     await this.accountPage.searchMenu(menuCode);
   }
 
-  async invokeCashMenu(menuCode: 'HCASHDEP' | 'HCASHWD'): Promise<void> {
+  async invokeCashMenu(menuCode: 'HCASHDEP' | 'HCASHWD', solId?: string): Promise<void> {
     await this.selectCoreServer();
-    await this.searchMenu(menuCode);
+    await this.ensureSolContext(solId, menuCode);
     await this.page.waitForTimeout(3000);
   }
 
+  async ensureSolContext(expectedSolId: string | undefined, targetMenu: string): Promise<void> {
+    await this.accountPage.ensureSolContext(expectedSolId, targetMenu);
+  }
+
+  async performHaclinqPreValidation(accounts: string[]): Promise<void> {
+    await this.accountPage.performHaclinqPreValidation(accounts);
+  }
+
+  async performHaclinqPostValidationForAccount(
+    accountId: string,
+    amount: string,
+    type: 'Debit' | 'Credit',
+    transactionId?: string
+  ): Promise<void> {
+    await this.accountPage.performHaclinqPostValidation(
+      [{ accountId, amount, type: type === 'Debit' ? 'D' : 'C' }],
+      transactionId
+    );
+  }
+
   // ===== Header fields =====
-  async selectFunction(code: 'A' | 'V'): Promise<void> {
+  async selectFunction(code: 'A' | 'M' | 'V'): Promise<void> {
     await this.accountPage.selectHtmFunction(code);
+    const ok = await this.accountPage.selectOptionByLabel('Function', code);
+    if (ok) console.log(`Selected Function = ${code}`);
   }
 
   async selectTranTypeSubType(value: string): Promise<void> {
     await this.accountPage.selectHtmTranTypeSubType(value);
+    const token = String(value).split('-')[0].trim();
+    const ok = await this.accountPage.selectOptionByLabel('Transaction Type', token);
+    if (ok) console.log(`Selected Transaction Type = ${value}`);
   }
 
   async clickGo(): Promise<void> {
@@ -50,6 +75,8 @@ export class CashTransactionPage {
   // ===== Part transaction entry =====
   async selectCurrency(ccy: string): Promise<void> {
     await this.setSelectByCandidates(['crncyCode', 'currencyCode', 'ccyCode', 'ccy'], ccy, 'Currency');
+    const ok = await this.accountPage.selectOptionByLabel('Currency', ccy);
+    if (ok) console.log(`Selected Currency = ${ccy}`);
   }
 
   async selectPartTranType(type: 'C' | 'D'): Promise<void> {
@@ -58,55 +85,48 @@ export class CashTransactionPage {
     } else {
       await this.accountPage.selectHtmDebit();
     }
+    const token = type === 'C' ? 'Credit' : 'Debit';
+    const ok = await this.accountPage.selectOptionByLabel('Part Tran Type', token) ||
+               await this.accountPage.selectOptionByLabel('Dr/Cr', token);
+    if (ok) console.log(`Selected Part Tran Type = ${token}`);
   }
 
   async enterAccountId(accountId: string): Promise<void> {
     await this.accountPage.enterHtmAccountId(accountId);
+    await this.fillByAnyLabel(
+      ['A/c. ID', 'A/c. No.', 'A/c. No', 'Account Number', 'Account No', 'Account Id', 'Account ID'],
+      accountId
+    );
   }
 
   async enterAmount(amount: string, pressTab = true): Promise<void> {
     await this.accountPage.enterHtmAmount(amount, pressTab);
+    await this.fillByAnyLabel(
+      ['Amount', 'Transaction Amount', 'Txn Amount', 'Net Amount', 'A/c. Amount'],
+      amount
+    );
+  }
+
+  private async fillByAnyLabel(labels: string[], value: string): Promise<void> {
+    if (!value) return;
+    for (const label of labels) {
+      const ok = await this.accountPage.fillByLabel(label, value).catch(() => false);
+      if (ok) {
+        console.log(`Filled ${label} = ${value}`);
+        return;
+      }
+    }
   }
 
   async selectListAllPartTransaction(): Promise<void> {
-    const finwFrame = this.getFinwFrame();
     try {
-      const found = await finwFrame.evaluate(() => {
-        const labels = Array.from(document.querySelectorAll('td, th, label')) as HTMLElement[];
-        const el = labels.find((l) =>
-          (l.textContent || '').toLowerCase().includes('list all part transaction')
-        );
-        if (el) {
-          const input = (el.closest('tr') || el).querySelector(
-            'input[type="checkbox"], input[type="radio"], select'
-          ) as HTMLElement | null;
-          if (input) {
-            if ((input as HTMLInputElement).type === 'checkbox' && !(input as HTMLInputElement).checked) {
-              (input as HTMLInputElement).click();
-            }
-            (input as HTMLElement).click();
-            return true;
-          }
-        }
-        return false;
-      });
-
-      if (!found) {
-        const select = finwFrame.locator('select:visible').first();
-        if (await select.count() > 0) {
-          const options = await select.evaluateAll((selects) =>
-            Array.from(selects).flatMap((s) =>
-              Array.from((s as HTMLSelectElement).options).map((o) => ({ text: o.text, value: o.value }))
-            )
-          );
-          const match = options.find((o) =>
-            o.text.toLowerCase().includes('list all part transaction')
-          );
-          if (match) {
-            await select.selectOption(match.value);
-          }
-        }
-      }
+      // Set Options to 'L-LIST ALL PART TRANSACTIONS' and click Go, then Back,
+      // matching the standard transfer-maintenance flow.
+      await this.accountPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      await this.page.waitForTimeout(1000);
+      await this.accountPage.clickHtmListAllGo();
+      await this.page.waitForTimeout(2000);
+      await this.accountPage.clickHtmBack();
     } catch (e) {
       console.log(`Could not select "List all part transaction": ${e}`);
     }
@@ -140,175 +160,248 @@ export class CashTransactionPage {
     }
   }
 
-  async fillDenomination(amount: string, denominationValue?: string): Promise<void> {
+  async fillDenomination(
+    amount: string,
+    denomination?: string | { value?: string; quantity?: string }
+  ): Promise<void> {
     const finwFrame = this.getFinwFrame();
 
     const amountNum = parseFloat(amount);
     if (!amountNum) {
       throw new Error(`Amount ${amount} is not a valid number`);
     }
-    if (denominationValue) {
-      const denomNum = parseFloat(denominationValue);
+    let denomValue = '';
+    let denomQuantity = '';
+    if (typeof denomination === 'string') {
+      denomValue = denomination;
+    } else if (denomination) {
+      denomValue = String(denomination.value ?? '');
+      denomQuantity = String(denomination.quantity ?? '');
+    }
+
+    if (denomValue) {
+      const denomNum = parseFloat(denomValue);
       if (!denomNum || amountNum % denomNum !== 0) {
-        throw new Error(`Amount ${amount} is not an exact multiple of denomination ${denominationValue}`);
+        throw new Error(`Amount ${amount} is not an exact multiple of denomination ${denomValue}`);
       }
     }
 
     try {
-      const result = await finwFrame.evaluate(async ({ amountNum, targetDenomination }) => {
-        const doc = document;
+      const result = await finwFrame.evaluate((args: any) => {
+        const { amountNum, targetDenomination, targetQuantity } = args;
 
         const norm = (s: string) =>
           s
             .toLowerCase()
             .replace(/[^a-z0-9]/g, '');
 
-        const tables = Array.from(doc.querySelectorAll('table')) as HTMLTableElement[];
-        let qtyInput: HTMLInputElement | null = null;
-        let matchedDenom = '';
-
-        const getDenominationTable = () => {
-          for (const table of tables) {
-            const text = (table.innerText || '').toLowerCase();
-            if (!text.includes('denomination') || !text.includes('notes') || !text.includes('coins')) {
-              continue;
-            }
-            const rows = Array.from(table.querySelectorAll('tr'));
-            const headerRow = rows.find((r) =>
-              Array.from(r.querySelectorAll('th, td')).some((c) =>
-                (c as HTMLElement).innerText.toLowerCase().includes('denomination')
-              )
-            );
-            if (!headerRow) continue;
-            const headers = Array.from(headerRow.querySelectorAll('th, td')).map((c) =>
-              norm((c as HTMLElement).innerText)
-            );
-            const denomIdx = headers.findIndex((h) => h.includes('denomination'));
-            const notesIdx = headers.findIndex((h) => h.includes('notes') && h.includes('coins'));
-            if (denomIdx === -1 || notesIdx === -1) continue;
-            return { rows, denomIdx, notesIdx };
-          }
-          return null;
+        const getNum = (s: string): number | null => {
+          const m = String(s).replace(/,/g, '').match(/(\d+\.?\d*|\.\d+)/);
+          return m ? parseFloat(m[1]) : null;
         };
 
-        const tableInfo = getDenominationTable();
-        if (!tableInfo) {
-          return { filled: false, matchedDenom, netAmt: null, cashReceived: null };
-        }
-        const { rows, denomIdx, notesIdx } = tableInfo;
+        const getCellText = (cell: HTMLElement): string => {
+          const input = cell.querySelector('input, select') as HTMLInputElement | HTMLSelectElement | null;
+          if (input && (input.value || '') !== '') return input.value;
+          return cell.innerText || '';
+        };
 
-        let value = targetDenomination;
-        if (!value) {
-          const candidates: number[] = [];
-          for (let i = 1; i < rows.length; i++) {
-            const cells = Array.from(rows[i].querySelectorAll('th, td'));
-            if (cells.length <= denomIdx) continue;
-            const text = (cells[denomIdx] as HTMLElement).innerText;
-            const m = text.match(/\d+\.\d{2}/);
-            if (m) {
-              const d = parseFloat(m[0]);
-              if (d > 0) {
-                const q = amountNum / d;
-                if (Math.abs(q - Math.round(q)) < 1e-6) candidates.push(d);
-              }
-            }
-          }
-          if (candidates.length === 0) {
-            return { filled: false, matchedDenom, netAmt: null, cashReceived: null };
-          }
-          const best = candidates.sort((a, b) => b - a)[0];
-          value = best.toFixed(2);
-        }
-        const qty = Math.round(amountNum / parseFloat(value)).toString();
+        const isQtyHeader = (text: string): boolean => {
+          const n = norm(text);
+          if (n.includes('returned') || n.includes('strap') || n.includes('bundle') || n.includes('value')) return false;
+          return (
+            n.includes('notes') ||
+            n.includes('coins') ||
+            n.includes('qty') ||
+            n.includes('quantity') ||
+            n.includes('count') ||
+            n.includes('pieces') ||
+            n.includes('number') ||
+            n.includes('noof')
+          );
+        };
 
-        const target = value.replace(/\.00$/, '');
-        const targetLo = value.toLowerCase();
-        const targetIntLo = target.toLowerCase();
+        const tables = Array.from(document.querySelectorAll('table')) as HTMLTableElement[];
+        let targetTable: HTMLTableElement | null = null;
+        let headerRow: HTMLTableRowElement | null = null;
+        let denomIdx = -1;
+        let qtyIdx = -1;
 
-        for (let i = 1; i < rows.length; i++) {
-          const cells = Array.from(rows[i].querySelectorAll('th, td'));
-          if (cells.length <= Math.max(denomIdx, notesIdx)) continue;
-
-          const denomCellText = (cells[denomIdx] as HTMLElement).innerText
-            .replace(/\s+/g, ' ')
-            .trim()
-            .toLowerCase();
-          const isMatch =
-            denomCellText === targetLo ||
-            denomCellText === targetIntLo ||
-            denomCellText.includes(targetLo) ||
-            denomCellText.includes(targetIntLo);
-
-          if (isMatch) {
-            const notesCell = cells[notesIdx] as HTMLElement;
-            const inputs = Array.from(notesCell.querySelectorAll('input:not([disabled])')) as HTMLInputElement[];
-            const visibleInputs = inputs.filter((el) => el.offsetParent !== null && el.type !== 'hidden');
-
-            if (visibleInputs.length > 0) {
-              // Prefer the count input, avoiding LowLimit / HighLimit / Returned fields
-              qtyInput =
-                visibleInputs.find(
-                  (el) =>
-                    /count|notes|coins|denomcount/i.test((el.name || '') + (el.id || '')) &&
-                    !/limit|returned|ret/i.test((el.name || '') + (el.id || ''))
-                ) ||
-                visibleInputs.find(
-                  (el) => !/limit|returned|value/i.test((el.name || '') + (el.id || ''))
-                ) ||
-                visibleInputs[0];
-              matchedDenom = denomCellText;
+        for (const table of tables) {
+          const directRows = Array.from(
+            table.querySelectorAll(':scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr')
+          ) as HTMLTableRowElement[];
+          for (const row of directRows) {
+            const cells = Array.from(row.children).filter(
+              (c) => c.tagName === 'TD' || c.tagName === 'TH'
+            ) as HTMLElement[];
+            if (cells.length === 0) continue;
+            const headers = cells.map((c) => c.innerText || '');
+            const dIdx = headers.findIndex((h) => norm(h).includes('denomination'));
+            if (dIdx === -1) continue;
+            const qIdx = headers.findIndex((h, i) => i !== dIdx && isQtyHeader(h));
+            if (qIdx !== -1) {
+              targetTable = table;
+              headerRow = row;
+              denomIdx = dIdx;
+              qtyIdx = qIdx;
               break;
             }
           }
+          if (targetTable) break;
         }
 
-        if (!qtyInput) {
-          // Fallback: find the row containing the value and fill its first enabled visible input
-          for (const table of tables) {
-            const rows = Array.from(table.querySelectorAll('tr'));
-            for (const row of rows) {
-              const cells = Array.from(row.querySelectorAll('td, th'));
-              const hasDenom = cells.some((c) => {
-                const t = (c as HTMLElement).innerText.toLowerCase();
-                return t === targetLo || t === targetIntLo || t.includes(targetLo) || t.includes(targetIntLo);
-              });
-              if (hasDenom) {
-                const inputs = Array.from(row.querySelectorAll('input:not([disabled])')) as HTMLInputElement[];
-                const visibleInputs = inputs.filter((el) => el.offsetParent !== null && el.type !== 'hidden');
-                if (visibleInputs.length > 0) {
-                  qtyInput = visibleInputs[0];
-                  break;
-                }
-              }
+        if (!targetTable || !headerRow) {
+          return { filled: false, reason: 'denomination table not found', matchedDenom: '', qty: '' };
+        }
+
+        const directRows = Array.from(
+          targetTable.querySelectorAll(':scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr')
+        ) as HTMLTableRowElement[];
+
+        let targetNum = targetDenomination ? parseFloat(targetDenomination) : 0;
+        let qty = targetQuantity ? String(targetQuantity) : '';
+
+        if (!targetDenomination) {
+          const candidates: number[] = [];
+          for (const row of directRows) {
+            if (row === headerRow) continue;
+            const cells = Array.from(row.children).filter(
+              (c) => c.tagName === 'TD' || c.tagName === 'TH'
+            ) as HTMLElement[];
+            if (cells.length <= denomIdx) continue;
+            const n = getNum(getCellText(cells[denomIdx]));
+            if (n && n > 0) {
+              const q = amountNum / n;
+              if (Math.abs(q - Math.round(q)) < 1e-6) candidates.push(n);
             }
-            if (qtyInput) break;
+          }
+          if (candidates.length === 0) {
+            return { filled: false, reason: 'no denomination that divides the amount', matchedDenom: '', qty: '' };
+          }
+          targetNum = candidates.sort((a, b) => b - a)[0];
+          qty = String(Math.round(amountNum / targetNum));
+        } else if (!qty) {
+          qty = String(Math.round(amountNum / targetNum));
+        }
+
+        const targetStr = String(targetNum).toLowerCase();
+        const targetIntStr = String(Math.round(targetNum)).toLowerCase();
+
+        let matchedRow: HTMLTableRowElement | null = null;
+        let matchedDenomText = '';
+        for (const row of directRows) {
+          if (row === headerRow) continue;
+          const cells = Array.from(row.children).filter(
+            (c) => c.tagName === 'TD' || c.tagName === 'TH'
+          ) as HTMLElement[];
+          if (cells.length <= denomIdx) continue;
+          const cellText = getCellText(cells[denomIdx]);
+          const cellNum = getNum(cellText);
+          const cellLo = cellText.toLowerCase();
+          if (
+            (cellNum !== null && Math.abs(cellNum - targetNum) < 1e-6) ||
+            cellLo === targetStr ||
+            cellLo.includes(targetStr) ||
+            cellLo.includes(targetIntStr)
+          ) {
+            matchedRow = row;
+            matchedDenomText = cellText.trim();
+            break;
           }
         }
 
-        if (qtyInput) {
-          qtyInput.value = qty;
-          qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
-          qtyInput.dispatchEvent(new Event('change', { bubbles: true }));
-          qtyInput.dispatchEvent(new Event('blur', { bubbles: true }));
-          qtyInput.blur();
-
-          return {
-            filled: true,
-            inputName: qtyInput.name,
-            inputId: qtyInput.id,
-            matchedDenom,
-            denomination: value,
-            qty,
-          };
+        if (!matchedRow) {
+          return { filled: false, reason: 'denomination row ' + targetNum + ' not found', matchedDenom: '', qty };
         }
 
-        return { filled: false, matchedDenom, netAmt: null, cashReceived: null };
-      }, { amountNum, targetDenomination: denominationValue || '' });
+        const cells = Array.from(matchedRow.children).filter(
+          (c) => c.tagName === 'TD' || c.tagName === 'TH'
+        ) as HTMLElement[];
+        let qtyInput: HTMLInputElement | null = null;
+
+        if (cells.length > qtyIdx) {
+          const qtyCell = cells[qtyIdx];
+          const inputs = Array.from(qtyCell.querySelectorAll('input:not([disabled])')) as HTMLInputElement[];
+          qtyInput = inputs.find((el) => el.offsetParent !== null && el.type !== 'hidden') || null;
+        }
+
+        if (!qtyInput) {
+          const inputs = Array.from(matchedRow.querySelectorAll('input:not([disabled])')) as HTMLInputElement[];
+          qtyInput =
+            inputs.find(
+              (el) =>
+                el.offsetParent !== null &&
+                el.type !== 'hidden' &&
+                !/returned|value/i.test((el.name || '') + (el.id || ''))
+            ) ||
+            inputs.find((el) => el.offsetParent !== null && el.type !== 'hidden') ||
+            null;
+        }
+
+        if (!qtyInput) {
+          return { filled: false, reason: 'quantity input not found', matchedDenom: matchedDenomText, qty };
+        }
+
+        qtyInput.focus();
+        (qtyInput as any).select?.();
+        qtyInput.value = '';
+        qtyInput.dispatchEvent(new Event('focus', { bubbles: true }));
+
+        for (const ch of qty) {
+          const digit = parseInt(ch, 10);
+          if (isNaN(digit)) continue;
+
+          qtyInput.value = qtyInput.value + ch;
+          qtyInput.dispatchEvent(
+            new InputEvent('input', { data: ch, inputType: 'insertText', bubbles: true })
+          );
+          qtyInput.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: ch,
+              code: 'Digit' + ch,
+              keyCode: 48 + digit,
+              which: 48 + digit,
+              bubbles: true,
+            })
+          );
+          qtyInput.dispatchEvent(
+            new KeyboardEvent('keypress', {
+              key: ch,
+              code: 'Digit' + ch,
+              charCode: ch.charCodeAt(0),
+              bubbles: true,
+            })
+          );
+          qtyInput.dispatchEvent(
+            new KeyboardEvent('keyup', {
+              key: ch,
+              code: 'Digit' + ch,
+              keyCode: 48 + digit,
+              which: 48 + digit,
+              bubbles: true,
+            })
+          );
+        }
+
+        qtyInput.dispatchEvent(new Event('change', { bubbles: true }));
+        qtyInput.blur();
+        qtyInput.dispatchEvent(new Event('blur', { bubbles: true }));
+
+        return {
+          filled: true,
+          inputName: qtyInput.name,
+          inputId: qtyInput.id,
+          matchedDenom: matchedDenomText,
+          denomination: String(targetNum),
+          qty,
+        };
+      }, { amountNum, targetDenomination: denomValue, targetQuantity: denomQuantity });
 
       console.log(`Denomination fill result: ${JSON.stringify(result)}`);
 
       if (!result.filled) {
-        throw new Error(`Could not fill denomination for amount ${amount}`);
+        throw new Error(`Could not fill denomination for amount ${amount}: ${result.reason || 'unknown'}`);
       }
 
       await this.page.waitForTimeout(3000);
@@ -367,7 +460,44 @@ export class CashTransactionPage {
     await this.accountPage.clickHtmOk();
   }
 
+  async clickBack(): Promise<void> {
+    await this.accountPage.clickHtmBack();
+  }
+
+  async clickSave(): Promise<void> {
+    const finwFrame = this.getFinwFrame();
+    const saveBtn = finwFrame.locator('#Save').first();
+    if ((await saveBtn.count() > 0) && (await saveBtn.isVisible().catch(() => false))) {
+      await saveBtn.evaluate((el: HTMLElement) => { (el as HTMLInputElement).click?.(); });
+      await this.page.waitForTimeout(3000);
+      console.log('Clicked Save button (#Save) via element.click()');
+      return;
+    }
+    await this.accountPage.clickHtmSave();
+  }
+
   async clickPost(): Promise<void> {
+    const finwFrame = this.getFinwFrame();
+    const labels = ['Post', 'Submit', 'OK', 'Ok'];
+    for (const label of labels) {
+      const selectors = [
+        `#${label}`,
+        `input[type="button"][value="${label}" i]`,
+        `input[type="submit"][value="${label}" i]`,
+        `input[type="button"][value*="${label}" i]`,
+        `button:has-text("${label}")`,
+      ].join(', ');
+      const btn = finwFrame.locator(selectors).first();
+      try {
+        if ((await btn.count() > 0) && (await btn.isVisible().catch(() => false))) {
+          await btn.scrollIntoViewIfNeeded();
+          await btn.click({ timeout: 15000 });
+          await this.page.waitForTimeout(3000);
+          console.log(`Clicked cash transaction '${label}' button`);
+          return;
+        }
+      } catch {}
+    }
     await this.accountPage.clickHtmPost();
   }
 
