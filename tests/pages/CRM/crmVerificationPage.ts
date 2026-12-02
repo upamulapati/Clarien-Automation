@@ -512,27 +512,33 @@ export class CrmVerificationPage extends CrmBasePage {
     let statusTickFound = false;
 
     const allFrames = page.frames();
-    let resultFrame: any = null;
     for (const f of allFrames) {
       try {
         const content = await f.content();
         if (!content || !content.includes(cifIdToApprove)) continue;
         const hasResultsFrame = content.includes('Search Results') || content.includes('Customer Search') || content.includes('Corporate Search') || content.includes('search result');
-        if (hasResultsFrame) { resultFrame = f; break; }
-        if (!resultFrame) resultFrame = f;
-      } catch (_) {}
-    }
+        if (!hasResultsFrame) continue;
 
-    if (resultFrame) {
-      const f = resultFrame;
-      try {
         cifRecordFound = true;
         console.log(`✓ CIF record found in search results (frame "${f.name()}")`);
-        await this.dumpFrameHtml(f, `${options.screenshotPrefix || 'verify'}-360-search-result-frame`).catch(() => {});
+        await this.dumpFrameHtml(f, `${options.screenshotPrefix || 'verify'}-360-search-result-frame-${f.name()}`).catch(() => {});
 
-        const statusResult = await f.evaluate((cifId: string) => {
-          const positive = ['tick','check','green','active','approved','approve','yes','true','success','ok','selected','select','complete','completed','checked','tick_mark','authorized','authorise','authorize','accepted','accept'];
-          const negative = ['cross','red','inactive','suspended','suspend','block','blocked','frozen','denied','deny','reject','rejected','failed','failure','false','no','unauthorized','unauthorise','unauthorize','declined','decline','cancel'];
+        const statusResult = await f.evaluate((args: { cifId: string; statusLabel: string }) => {
+          const { cifId, statusLabel } = args;
+          const statusNorm = (statusLabel || '').toLowerCase();
+
+          const basePositive = ['tick','check','green','approved','approve','yes','true','success','ok','selected','select','complete','completed','checked','tick_mark','authorized','authorise','authorize','accepted','accept'];
+          const baseNegative = ['cross','red','inactive','block','blocked','frozen','denied','deny','reject','rejected','failed','failure','false','no','unauthorized','unauthorise','unauthorize','declined','decline','cancel','fatal','error','invalid'];
+          const positive: string[] = [...basePositive];
+          const negative: string[] = [...baseNegative];
+
+          if (statusNorm.includes('suspend')) {
+            positive.push('suspended','suspend_flag="y"','record_status="s"','record_status="suspended"','alt="suspended"','title="suspended"');
+            negative.push('approved','active','unsuspended','un-suspended','suspend_flag="n"','record_status="a"','record_status="approved"','alt="approved"','title="approved"','alt="active"','title="active"');
+          } else {
+            positive.push('active','approved','unsuspended','un-suspended','record_status="a"','record_status="approved"','suspend_flag="n"','alt="approved"','title="approved"','alt="active"','title="active"');
+            negative.push('suspended','suspend_flag="y"','record_status="s"','record_status="suspended"','alt="suspended"','title="suspended"');
+          }
 
           const isMatch = (haystack: string, words: string[]) => {
             for (const word of words) {
@@ -543,21 +549,22 @@ export class CrmVerificationPage extends CrmBasePage {
             return false;
           };
 
-          const allEls = Array.from(document.querySelectorAll('td, th, a, span, div, li, label, p, input, button'));
-          const matches = allEls.filter(el => {
-            const r = el.getBoundingClientRect();
-            if (r.width === 0 || r.height === 0) return false;
-            const text = (el.textContent || '').trim();
-            const title = (el.getAttribute('title') || '').trim();
-            if (text.includes(cifId) || title.includes(cifId)) return true;
-            const href = (el.getAttribute('href') || '').trim();
-            const onclick = (el.getAttribute('onclick') || '').trim();
-            const value = ((el as HTMLInputElement).value || '').trim();
-            return href.includes(cifId) || onclick.includes(cifId) || value.includes(cifId);
-          });
-          if (matches.length === 0) {
-            return { found: false, negative: false, detail: 'no visible element containing CIF id found' };
-          }
+          const findInDom = (onlyVisible: boolean) => {
+            const allEls = Array.from(document.querySelectorAll('td, th, a, span, div, li, label, p, input, button'));
+            return allEls.filter(el => {
+              if (onlyVisible) {
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return false;
+              }
+              const text = (el.textContent || '').trim();
+              const title = (el.getAttribute('title') || '').trim();
+              if (text.includes(cifId) || title.includes(cifId)) return true;
+              const href = (el.getAttribute('href') || '').trim();
+              const onclick = (el.getAttribute('onclick') || '').trim();
+              const value = ((el as HTMLInputElement).value || '').trim();
+              return href.includes(cifId) || onclick.includes(cifId) || value.includes(cifId);
+            });
+          };
 
           const getRow = (el: Element) => {
             let row = el.closest('tr') || el.closest('li');
@@ -568,70 +575,102 @@ export class CrmVerificationPage extends CrmBasePage {
             return null;
           };
 
-          const rows = new Set<Element>();
-          for (const el of matches) {
-            const row = getRow(el);
-            if (row) rows.add(row);
-          }
-          if (rows.size === 0) {
-            return { found: false, negative: false, detail: `CIF id visible in ${matches.length} element(s) but no row container` };
-          }
+          const analyzeRows = (matches: Element[]) => {
+            const rows = new Set<Element>();
+            for (const el of matches) {
+              const row = getRow(el);
+              if (row) rows.add(row);
+            }
+            if (rows.size === 0) {
+              return { found: false, negative: false, detail: `CIF id matched ${matches.length} element(s) but no row container` };
+            }
 
-          let debugRow: string[] = [];
-          for (const row of Array.from(rows)) {
-            const cells = row.tagName === 'TR' || row.tagName === 'LI'
-              ? Array.from(row.querySelectorAll('td, th'))
-              : Array.from(row.children);
-            const positives: string[] = [];
-            const rowTextPreview = (row.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 160);
-            const rowClass = ((row as HTMLElement).className || '').trim();
-            debugRow.push(`row class="${rowClass}" text="${rowTextPreview}"`);
+            let debugRow: string[] = [];
+            for (const row of Array.from(rows)) {
+              const cells = row.tagName === 'TR' || row.tagName === 'LI'
+                ? Array.from(row.querySelectorAll('td, th'))
+                : Array.from(row.children);
+              const positives: string[] = [];
+              const rowTextPreview = (row.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 160);
+              const rowClass = ((row as HTMLElement).className || '').trim();
+              debugRow.push(`row class="${rowClass}" text="${rowTextPreview}"`);
 
-            // Row-level class/status attributes can themselves be the status indicator
-            const rowMeta = `${row.tagName} ${rowClass} ${(row as HTMLElement).style?.backgroundColor || ''}`.toLowerCase();
-            if (isMatch(rowMeta, positive)) positives.push(`rowClass[${rowClass}]`);
-            if (isMatch(rowMeta, negative)) return { found: false, negative: true, detail: `negative status found in row class: "${rowClass}"`, debug: debugRow.join('\\n') };
+              const rowMeta = `${row.tagName} ${rowClass} ${(row as HTMLElement).style?.backgroundColor || ''}`.toLowerCase();
+              if (isMatch(rowMeta, positive)) positives.push(`rowClass[${rowClass}]`);
+              if (isMatch(rowMeta, negative)) return { found: false, negative: true, detail: `negative status found in row class: "${rowClass}"`, debug: debugRow.join('\\n') };
 
-            for (let idx = 0; idx < cells.length; idx++) {
-              const cell = cells[idx] as HTMLElement;
-              const cellText = (cell.textContent || '').trim().toLowerCase();
-              debugRow.push(`  cell[${idx}]="${(cell.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 80)}"`);
-              if (cellText) {
-                if (isMatch(cellText, positive)) {
-                  positives.push(`text[${idx}]="${cellText}"`);
-                } else if (isMatch(cellText, negative)) {
-                  return { found: false, negative: true, detail: `negative status text in row: "${cellText}"`, debug: debugRow.join('\\n') };
+              for (let idx = 0; idx < cells.length; idx++) {
+                const cell = cells[idx] as HTMLElement;
+                const cellText = (cell.textContent || '').trim().toLowerCase();
+                debugRow.push(`  cell[${idx}]="${(cell.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 80)}"`);
+                if (cellText) {
+                  if (isMatch(cellText, positive)) {
+                    positives.push(`text[${idx}]="${cellText}"`);
+                  } else if (isMatch(cellText, negative)) {
+                    return { found: false, negative: true, detail: `negative status text in row: "${cellText}"`, debug: debugRow.join('\\n') };
+                  }
+                }
+                const icons = Array.from(cell.querySelectorAll('img, i, svg, span, input[type="image"], input[type="checkbox"]'));
+                for (const icon of icons) {
+                  const he = icon as HTMLElement;
+                  const checked = (icon as HTMLInputElement).checked ? 'checked' : '';
+                  const combined = `${icon.tagName} ${he.className || ''} ${icon.getAttribute('src') || ''} ${icon.getAttribute('alt') || ''} ${icon.getAttribute('title') || ''} ${checked} ${icon.getAttribute('data-state') || ''}`.toLowerCase();
+                  if (isMatch(combined, positive)) {
+                    positives.push(`icon[${idx}]="${combined.substring(0, 80)}"`);
+                  } else if (isMatch(combined, negative)) {
+                    return { found: false, negative: true, detail: `negative status icon in row: "${combined.substring(0, 80)}"`, debug: debugRow.join('\\n') };
+                  }
                 }
               }
-              const icons = Array.from(cell.querySelectorAll('img, i, svg, span, input[type="image"], input[type="checkbox"]'));
-              for (const icon of icons) {
-                const he = icon as HTMLElement;
-                const checked = (icon as HTMLInputElement).checked ? 'checked' : '';
-                const combined = `${icon.tagName} ${he.className || ''} ${icon.getAttribute('src') || ''} ${icon.getAttribute('alt') || ''} ${icon.getAttribute('title') || ''} ${checked} ${icon.getAttribute('data-state') || ''}`.toLowerCase();
-                if (isMatch(combined, positive)) {
-                  positives.push(`icon[${idx}]="${combined.substring(0, 80)}"`);
-                } else if (isMatch(combined, negative)) {
-                  return { found: false, negative: true, detail: `negative status icon in row: "${combined.substring(0, 80)}"`, debug: debugRow.join('\\n') };
-                }
+              if (positives.length > 0) {
+                return { found: true, negative: false, detail: `positive status found in row: ${positives.join(', ')}` };
               }
             }
-            if (positives.length > 0) {
-              return { found: true, negative: false, detail: `positive status found in row: ${positives.join(', ')}` };
+            return { found: false, negative: false, detail: `CIF id matched ${matches.length} element(s) and ${rows.size} row(s) but no positive status indicator`, debug: debugRow.join('\\n') };
+          };
+
+          const matches = findInDom(true);
+          if (matches.length > 0) return analyzeRows(matches);
+
+          // Fallback: parse the frame HTML to locate the result table row
+          const html = (document.documentElement && document.documentElement.innerHTML) || '';
+          const rowRegex = /<tr\b[\s\S]*?<\/tr>/gi;
+          const lowerCif = cifId.toLowerCase();
+          let fallbackDetail = 'CIF id not found in any table row';
+          let rowMatch: RegExpExecArray | null;
+          while ((rowMatch = rowRegex.exec(html)) !== null) {
+            const rowHtml = rowMatch[0];
+            const lowerRow = rowHtml.toLowerCase();
+            if (!lowerRow.includes(lowerCif)) continue;
+            if (lowerRow.includes('<script')) continue; // skip script/header rows
+
+            const posTokens = statusNorm.includes('suspend')
+              ? ['suspended','suspend_flag="y"','record_status="s"','record_status="suspended"','alt="suspended"','title="suspended"']
+              : ['approved','active','record_status="a"','record_status="approved"','suspend_flag="n"','unsuspended','un-suspended','alt="approved"','title="approved"','alt="active"','title="active"'];
+            const negTokens = statusNorm.includes('suspend')
+              ? ['unsuspended','un-suspended','suspend_flag="n"','record_status="a"','record_status="approved"','alt="approved"','title="approved"','alt="active"','title="active"']
+              : ['suspended','suspend_flag="y"','record_status="s"','record_status="suspended"','alt="suspended"','title="suspended"'];
+
+            for (const t of posTokens) {
+              if (lowerRow.includes(t)) return { found: true, negative: false, detail: `status token "${t}" found in row HTML` };
             }
+            for (const t of negTokens) {
+              if (lowerRow.includes(t)) return { found: false, negative: true, detail: `negative status token "${t}" found in row HTML` };
+            }
+            fallbackDetail = 'table row found but no clear status token';
           }
-          return { found: false, negative: false, detail: `CIF id visible in ${matches.length} element(s) and ${rows.size} row(s) but no positive status indicator`, debug: debugRow.join('\\n') };
-        }, cifIdToApprove).catch((e: any) => ({ found: false, negative: false, detail: `evaluate error: ${e?.message || e}` }));
+          return { found: false, negative: false, detail: fallbackDetail };
+        }, { cifId: cifIdToApprove, statusLabel: options.statusLabel }).catch((e: any) => ({ found: false, negative: false, detail: `evaluate error: ${e?.message || e}` }));
 
         if (statusResult.found) {
           statusTickFound = true;
           console.log(`✓ Status confirmed: ${statusResult.detail}`);
+          break;
         } else if (statusResult.negative) {
-          statusTickFound = false;
           console.log(`✗ Status check negative: ${statusResult.detail}`);
         } else {
-          statusTickFound = false;
           console.log(`⚠ Status check: ${statusResult.detail}`);
-          if (statusResult.debug) console.log(`  DOM debug:\n${statusResult.debug}`);
+          if ((statusResult as any).debug) console.log(`  DOM debug:\n${(statusResult as any).debug}`);
         }
       } catch (_) {}
     }
