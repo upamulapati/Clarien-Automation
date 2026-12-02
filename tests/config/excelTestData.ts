@@ -8,6 +8,7 @@ import DEFAULT_HPORDM_DATA from './hpordmTestData.json';
 import DEFAULT_TERM_DEPOSIT_DATA from './termDepositTestData.json';
 import DEFAULT_TOP_UP_DEPOSIT_DATA from './topUpDepositTestData.json';
 import DEFAULT_DEMAND_DRAFT_DATA from './demandDraftTestData.json';
+import DEFAULT_TRANSFER_DATA from '../../data/transfer-maintenance-test-data.json';
 
 const ROW_KEYS = ['instance', 'flowName', 'name', 'sharedKey', 'menuOption', 'function', 'enabled'];
 
@@ -382,7 +383,7 @@ export const SAVINGS_MODIFY_VERIFY_DATA = loadSection(process.env.STEP_DATA, sav
   enabled: 'Y',
 });
 
-const rawTransferData = loadSection(process.env.STEP_DATA, transferExcel ?? [], 'transferData', {
+const rawTransferData = loadSection(process.env.STEP_DATA, transferExcel ?? DEFAULT_TRANSFER_DATA, 'transferData', {
   flowName: 'transfermaintenance',
   enabled: 'Y',
 });

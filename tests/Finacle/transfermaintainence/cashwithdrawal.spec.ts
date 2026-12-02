@@ -4,7 +4,6 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { captureEvidence } from '../../helpers/evidence';
 import { CREDENTIALS } from '../../../data/credentials';
-import { DEFAULT_CUSTOMER } from '../../config/testData';
 import { recordTransactionId, updateSharedState } from '../../helpers/sharedState';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 
@@ -24,6 +23,7 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
     const STEP: any = CASH_ROW.data ?? {};
     if (['cashWithdrawalSave', 'cashWithdrawalModify', 'cashWithdrawalVerify'].includes(STEP.testType)) continue;
     if (STEP.testType !== 'cashWithdrawal' && STEP.menuCode !== 'HCASHWD') continue;
+    if (!STEP.debitAccount || !STEP.debitAmount || !STEP.functionOption) continue;
     matchedCount++;
 
     const ACCOUNT_ID = STEP.debitAccount;
@@ -33,7 +33,7 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
     const SOL_ID = STEP.solId;
     const MENU_CODE = STEP.menuCode;
     const PART_TRAN_TYPE = STEP.partTranType;
-    const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+    const FUNCTION_OPTION = STEP.functionOption;
     const DENOM_VALUE = STEP.denominationValue ?? '';
     const DENOM_QTY = STEP.denominationQuantity ?? '';
 
@@ -62,7 +62,7 @@ test.describe('HCASHWD - Cash Withdrawal Post and Verify', () => {
     await cash.selectPartTranType(PART_TRAN_TYPE);
     await cash.enterAccountId(ACCOUNT_ID);
     await cash.enterAmount(AMOUNT);
-    await cash.selectListAllPartTransaction();
+    await cash.selectListAllPartTransaction(STEP.debitOptions);
     await captureEvidence(page, 'HCASHWD transaction details entered', {
       accountId: ACCOUNT_ID,
       amount: AMOUNT,

@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test';
-import { DEFAULT_CUSTOMER } from '../../config/testData';
 import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
@@ -12,10 +11,6 @@ const SAVINGS_FUNDING_ROW: any = TRANSFER_DATA.find((r: any) => r.data?.testType
 
 const USERNAME = COMMON_DATA.credentials.username;
 const PASSWORD = COMMON_DATA.credentials.password;
-
-// Transfer header inputs (fallback to the first resolved row).
-const SOL_ID = SAVINGS_FUNDING_ROW.solId ?? DEFAULT_CUSTOMER.solId ?? '100';
-const TRAN_TYPE_SUBTYPE = SAVINGS_FUNDING_ROW.tranTypeSubType ?? 'T/CI';
 
 test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'Transfer Maintenance - Fund Savings Account', () => {
   
@@ -46,8 +41,10 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'Transfer Maintenance - Fund Savi
     const label = STEP.testLabel
       ? `${STEP.testLabel} - ${raw.instance ?? index + 1}`
       : `transfer instance ${raw.instance ?? index + 1}`;
-    const STEP_SOL_ID = STEP.solId ?? SOL_ID;
-    const STEP_TRAN_TYPE = STEP.tranTypeSubType ?? TRAN_TYPE_SUBTYPE;
+    const STEP_SOL_ID = STEP.solId;
+    const STEP_MENU_CODE = STEP.menuCode;
+    const STEP_FUNCTION_OPTION = STEP.functionOption;
+    const STEP_TRAN_TYPE = STEP.tranTypeSubType;
 
     test(`HTM - transfer maintenance (${label})`, async ({ page }) => {
       // Step 1: Select "core server" from the solution drop down.
@@ -55,19 +52,19 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'Transfer Maintenance - Fund Savi
       await tmPage.selectCoreServer();
 
       // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-      await tmPage.ensureSolContext(STEP_SOL_ID, 'HTM');
+      await tmPage.ensureSolContext(STEP_SOL_ID, STEP_MENU_CODE);
 
       // Pre-HTM HACLINQ verification: capture every distinct account ledger before the transfer.
       await tmPage.performHaclinqPreValidationForData(STEP);
 
-      console.log('Searching for HTM...');
-      await tmPage.searchTransactionManagement('HTM');
+      console.log(`Searching for ${STEP_MENU_CODE}...`);
+      await tmPage.searchTransactionManagement(STEP_MENU_CODE);
       await page.waitForTimeout(3000);
 
-      // Step 3: Function - A - Add, Sol id, transaction date today (defaulted),
+      // Step 3: Function, Sol id, transaction date today (defaulted),
       // Transaction type/subtype, then Go.
-      console.log('Selecting Add function...');
-      await tmPage.selectHtmFunction('A');
+      console.log(`Selecting ${STEP_FUNCTION_OPTION} function...`);
+      await tmPage.selectHtmFunction(STEP_FUNCTION_OPTION);
 
       console.log('Entering Sol id...');
       await tmPage.enterHtmSolId(String(STEP_SOL_ID));

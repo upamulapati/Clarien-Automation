@@ -1964,7 +1964,10 @@ export class ServicePackPage {
     narrativeText: string;
     transactionParticulars: string;
   }> {
-    const SOL_ID = data.solId ?? DEFAULT_CUSTOMER.solId;
+    const SOL_ID = data.solId;
+    const MENU_CODE = data.menuCode;
+    const FUNCTION_OPTION = data.functionOption;
+    const TRAN_TYPE_SUB_TYPE = data.tranTypeSubType;
     const DEBIT_ACCOUNT =
       data.debitAccount ?? data.debits?.[0]?.accountId ?? '';
     const CREDIT_ACCOUNT =
@@ -1975,21 +1978,29 @@ export class ServicePackPage {
     const AMOUNT =
       data.amount ??
       data.debitAmount ??
+      data.creditAmount ??
       data.debits?.[0]?.amount ??
-      '10';
+      '';
     const PARTICULARS =
       data.transactionParticulars ??
       data.debitTransactionParticulars ??
+      data.creditTransactionParticulars ??
       data.debits?.[0]?.transactionParticulars ??
       '';
     const PARTICULAR_CODE =
       data.transactionParticularsCode ??
       data.debitTransactionParticularsCode ??
-      '001';
+      data.creditTransactionParticularsCode ??
+      '';
     const LIST_ALL_OPTIONS =
       data.debitOptions ??
       data.creditOptions ??
-      'L-LIST ALL PART TRANSACTIONS';
+      data.options ??
+      '';
+
+    if (!MENU_CODE || !FUNCTION_OPTION || !TRAN_TYPE_SUB_TYPE) {
+      throw new Error('servicePackHACLISpValidation requires menuCode, functionOption and tranTypeSubType from Excel');
+    }
 
     if (!DEBIT_ACCOUNT || !CREDIT_ACCOUNT || !AMOUNT || !PARTICULARS) {
       throw new Error(
@@ -2018,15 +2029,15 @@ export class ServicePackPage {
       await this.accountPage.selectCoreServer();
 
       // HCCS pre-validation and pre-HTM HACLINQ account checks.
-      await this.accountPage.ensureSolContext(SOL_ID, 'HTM');
+      await this.accountPage.ensureSolContext(SOL_ID, MENU_CODE);
       await this.accountPage.performHaclinqPreValidation([DEBIT_ACCOUNT, CREDIT_ACCOUNT]);
 
-      await this.accountPage.searchMenu('HTM');
+      await this.accountPage.searchMenu(MENU_CODE);
       await this.page.waitForTimeout(3000);
 
       // Step 3-5: Add / Transaction Type SubType / Go
-      await this.accountPage.selectHtmFunction(data.functionOption ?? 'A');
-      await this.accountPage.selectHtmTranTypeSubType(data.tranTypeSubType ?? 'T/CI');
+      await this.accountPage.selectHtmFunction(FUNCTION_OPTION);
+      await this.accountPage.selectHtmTranTypeSubType(TRAN_TYPE_SUB_TYPE);
       await this.accountPage.clickHtmGo();
       await this.page.waitForTimeout(5000);
 
@@ -2510,7 +2521,12 @@ export class ServicePackPage {
   }> {
     const FROM_ACCOUNT_ID = data.fromAccountId ?? '';
     const FROM_DATE = data.fromDate ?? '';
-    const SOL_ID = data.solId ?? DEFAULT_CUSTOMER.solId;
+    const SOL_ID = data.solId;
+    const MENU_CODE = data.menuCode;
+
+    if (!MENU_CODE) {
+      throw new Error('servicePackHADVCValidation requires menuCode from Excel');
+    }
 
     if (!FROM_ACCOUNT_ID || !FROM_DATE) {
       throw new Error('servicePackHADVCValidation requires fromAccountId and fromDate from Excel');
@@ -2524,9 +2540,9 @@ export class ServicePackPage {
       await this.accountPage.selectCoreServer();
 
       // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-      await this.accountPage.ensureSolContext(SOL_ID, 'HADVC');
+      await this.accountPage.ensureSolContext(SOL_ID, MENU_CODE);
 
-      await this.accountPage.searchMenu('HADVC');
+      await this.accountPage.searchMenu(MENU_CODE);
       await this.page.waitForTimeout(3000);
 
       const accountFilled = await this.accountPage.fillByLabel('From A/c. ID', FROM_ACCOUNT_ID);

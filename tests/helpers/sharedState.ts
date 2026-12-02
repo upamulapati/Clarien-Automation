@@ -399,6 +399,29 @@ export function saveTransactionIds(ids: string[]): void {
   });
 }
 
+export function getLastRecordedTransactionId(): string | undefined {
+  const ids = getTransactionIds();
+  return ids.length > 0 ? ids[ids.length - 1] : undefined;
+}
+
+export function getLatestPassedTransactionDate(suiteName?: string): string | undefined {
+  const suite = suiteName || getSuiteName();
+  const state = readSharedState() as any;
+  const instances = state[suite]?.instances;
+  if (!instances) return undefined;
+
+  const passed = Object.entries(instances)
+    .filter(([_, inst]: any) =>
+      inst &&
+      inst.status === 'passed' &&
+      inst.transactionDate &&
+      String(inst.transactionDate).trim() !== ''
+    )
+    .sort(([a], [b]) => Number(b) - Number(a));
+
+  return passed.length > 0 ? (passed[0][1] as any).transactionDate : undefined;
+}
+
 // ----------------------------------------------------------------------
 // Term deposit account helpers
 // ----------------------------------------------------------------------

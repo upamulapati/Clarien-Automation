@@ -33,8 +33,10 @@ for (const [index, stepDef] of TRANSFER_DATA.entries()) {
   matchedCount++;
 
   // Transfer header inputs.
-  const SOL_ID = STEP.solId ?? '100';
-  const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType ?? 'T/CI';
+  const SOL_ID = STEP.solId;
+  const MENU_CODE = STEP.menuCode;
+  const FUNCTION_OPTION = STEP.functionOption;
+  const TRAN_TYPE_SUBTYPE = STEP.tranTypeSubType;
 
   // HTM - Post a transfer (debit one account, credit another) by part
   // transaction and capture the generated transaction ID for verification.
@@ -44,20 +46,20 @@ for (const [index, stepDef] of TRANSFER_DATA.entries()) {
     await tmPage.selectCoreServer();
 
     // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-    await tmPage.ensureSolContext(SOL_ID, 'HTM');
+    await tmPage.ensureSolContext(SOL_ID, MENU_CODE);
 
-    // Step 2: Type menu option "HTM" in finacle.
+    // Step 2: Type menu option in finacle.
     // Pre-HTM HACLINQ verification: capture both account ledgers before the transfer.
     await tmPage.performHaclinqPreValidationForData(STEP);
 
-    console.log('Searching for HTM...');
-    await tmPage.searchTransactionManagement('HTM');
+    console.log(`Searching for ${MENU_CODE}...`);
+    await tmPage.searchTransactionManagement(MENU_CODE);
     await page.waitForTimeout(3000);
 
-    // Step 3: Function - A - Add, Sol id 100, transaction date today (defaulted),
-    // Transaction type/subtype T/CI - customer induced, then Go.
-    console.log('Selecting Add function...');
-    await tmPage.selectHtmFunction('A');
+    // Step 3: Function (defaulted), Sol id, transaction date today (defaulted),
+    // Transaction type/subtype, then Go.
+    console.log(`Selecting ${FUNCTION_OPTION} function...`);
+    await tmPage.selectHtmFunction(FUNCTION_OPTION);
 
     console.log('Entering Sol id...');
     await tmPage.enterHtmSolId(SOL_ID);

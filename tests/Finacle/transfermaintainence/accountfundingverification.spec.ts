@@ -5,7 +5,7 @@ import { loginToFinacle } from '../../helpers/finacleSetup';
 import { CREDENTIALS } from '../../../data/credentials';
 import { readTransactionIds, getSharedValue } from '../../helpers/sharedState';
 import { getApplicationDate } from '../../helpers/common';
-import { DEFAULT_CUSTOMER, TRANSFER_DATA } from '../../config/excelTestData';
+import { TRANSFER_DATA } from '../../config/excelTestData';
 
 const byInstance = (getSharedValue<any>('transactionByInstance') ?? {}) as Record<string, string>;
 const recordedIds = readTransactionIds();
@@ -51,8 +51,12 @@ test('HTM - transfer maintenance verification', async ({ page }) => {
   console.log(`Verifying ${VERIFICATION_ITEMS.length} transaction(s): ${VERIFICATION_ITEMS.map((i) => i.id).join(', ')}`);
 
   for (const item of VERIFICATION_ITEMS) {
-    const SOL_ID = item.data.solId ?? DEFAULT_CUSTOMER.solId ?? '100';
-    await verifyTransaction(page, item.id, SOL_ID);
+    const SOL_ID = item.data.solId;
+    const MENU_CODE = item.data.menuCode;
+    if (!SOL_ID || !MENU_CODE) {
+      throw new Error(`TransferMaintenanceData row for instance ${item.instance} is missing solId or menuCode`);
+    }
+    await verifyTransaction(page, item.id, MENU_CODE, SOL_ID);
   }
 
   // Logout once after all transactions are verified.
@@ -64,6 +68,7 @@ test('HTM - transfer maintenance verification', async ({ page }) => {
 async function verifyTransaction(
   page: import('@playwright/test').Page,
   transactionId: string,
+  menuCode: string,
   solId: string,
 ): Promise<void> {
   console.log(`Verifying transaction: ${transactionId}`);
@@ -73,11 +78,11 @@ async function verifyTransaction(
   await tmPage.selectCoreServer();
 
   // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-  await tmPage.ensureSolContext(solId, 'HTM');
+  await tmPage.ensureSolContext(solId, menuCode);
 
-  // Step 2: Type menu option "HTM" in finacle.
-  console.log('Searching for HTM...');
-  await tmPage.searchTransactionManagement('HTM');
+  // Step 2: Type menu option in finacle.
+  console.log(`Searching for ${menuCode}...`);
+  await tmPage.searchTransactionManagement(menuCode);
   await page.waitForTimeout(3000);
 
   // Step 3: Function - V - Verify.

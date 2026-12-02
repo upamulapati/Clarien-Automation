@@ -1,12 +1,11 @@
 {
   "flows": {
-    "crmCIFRetail": {
+    "transferMaintenance": {
       "activeInstances": [
-        "3"
+        "1",
+        "15"
       ],
-      "successfulInstances": [
-        "3"
-      ],
+      "successfulInstances": [],
       "instanceOutputs": {}
     }
   }

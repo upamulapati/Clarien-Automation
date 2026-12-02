@@ -3,7 +3,6 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { CREDENTIALS } from '../../../data/credentials';
-import { DEFAULT_CUSTOMER } from '../../config/testData';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 import { getApplicationDate } from '../../helpers/common';
 import { recordTransactionId, updateSharedState } from '../../helpers/sharedState';
@@ -31,6 +30,8 @@ test.describe('Transfer Maintenance - Cheque Transaction', () => {
     matchedCount++;
 
     const SOL_ID = STEP.solId;
+    const MENU_CODE = STEP.menuCode;
+    const FUNCTION_OPTION = STEP.functionOption;
     const TRAN_TYPE_SUB_TYPE = STEP.tranTypeSubType;
     const instance = String(CHEQUE_ROW.instance ?? '');
 
@@ -61,17 +62,17 @@ test.describe('Transfer Maintenance - Cheque Transaction', () => {
     await tmPage.selectCoreServer();
 
     // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-    await tmPage.ensureSolContext(SOL_ID, 'HTM');
+    await tmPage.ensureSolContext(SOL_ID, MENU_CODE);
 
     // Pre-HTM HACLINQ verification for the cheque debit/credit accounts.
     await tmPage.performHaclinqPreValidationForData(chequeData);
 
-    console.log('Searching for HTM...');
-    await tmPage.searchTransactionManagement('HTM');
+    console.log(`Searching for ${MENU_CODE}...`);
+    await tmPage.searchTransactionManagement(MENU_CODE);
     await page.waitForTimeout(3000);
 
-    console.log('Selecting Add function...');
-    await tmPage.selectHtmFunction('A');
+    console.log(`Selecting ${FUNCTION_OPTION} function...`);
+    await tmPage.selectHtmFunction(FUNCTION_OPTION);
 
     console.log('Entering Sol id...');
     await tmPage.enterHtmSolId(String(SOL_ID));
