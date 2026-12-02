@@ -79,7 +79,10 @@ test.describe('Transfer Maintenance - Verification', () => {
     for (const item of VERIFICATION_ITEMS) {
       const TRANSACTION_ID = item.id;
       const stepData = item.data ?? {};
-      const STEP_SOL_ID = stepData.solId ?? '100';
+      const STEP_SOL_ID = stepData.solId;
+      const STEP_MENU_CODE = stepData.menuCode;
+      expect(STEP_SOL_ID, `TransferMaintenanceData row for instance ${item.instance} is missing solId`).toBeTruthy();
+      expect(STEP_MENU_CODE, `TransferMaintenanceData row for instance ${item.instance} is missing menuCode`).toBeTruthy();
 
       await test.step(`Verify instance ${item.instance} (${TRANSACTION_ID})`, async () => {
         expect(TRANSACTION_ID, 'Transaction ID must be available for verification').toBeTruthy();
@@ -91,14 +94,14 @@ test.describe('Transfer Maintenance - Verification', () => {
         await tmPage.selectCoreServer();
 
         // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-        await tmPage.ensureSolContext(STEP_SOL_ID, 'HTM');
+        await tmPage.ensureSolContext(STEP_SOL_ID, STEP_MENU_CODE);
 
         // Pre-verify HACLINQ verification for the debit/credit accounts.
         await tmPage.performHaclinqPreValidationForData(stepData);
 
-        // Step 2: Type menu option "HTM" in finacle.
-        console.log('Searching for HTM...');
-        await tmPage.searchTransactionManagement('HTM');
+        // Step 2: Type menu option in finacle.
+        console.log(`Searching for ${STEP_MENU_CODE}...`);
+        await tmPage.searchTransactionManagement(STEP_MENU_CODE);
         await page.waitForTimeout(3000);
 
         // Step 3: Function - V - Verify.

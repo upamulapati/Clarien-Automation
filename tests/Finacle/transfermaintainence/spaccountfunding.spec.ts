@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test';
-import { DEFAULT_CUSTOMER } from '../../config/testData';
 import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { ServicePackPage } from '../../pages/CRM/servicePackPage';
@@ -10,17 +9,11 @@ import COMMON_DATA from '../../../data/common-data.json';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 
 const SAVINGS_FUNDING_ROW: any = TRANSFER_DATA.find((r: any) => r.data?.testType === 'savingsFunding')?.data ?? {};
-const SOL_ID = SAVINGS_FUNDING_ROW.solId ?? DEFAULT_CUSTOMER.solId ?? '100';
-const TRAN_TYPE_SUB_TYPE = SAVINGS_FUNDING_ROW.tranTypeSubType ?? 'T/CI';
 
 const SERIAL_245_ROW: any = TRANSFER_DATA.find((r: any) => r.data?.testType === 'serial245');
 const SERIAL_261_ROW: any = TRANSFER_DATA.find((r: any) => r.data?.testType === 'serial261');
 const SERIAL_245_DATA: any = SERIAL_245_ROW?.data ?? {};
 const SERIAL_261_DATA: any = SERIAL_261_ROW?.data ?? {};
-const SERIAL_245_SOL_ID = SERIAL_245_DATA.solId ?? SOL_ID;
-const SERIAL_261_SOL_ID = SERIAL_261_DATA.solId ?? SOL_ID;
-const SERIAL_245_TRAN_TYPE = SERIAL_245_DATA.tranTypeSubType ?? TRAN_TYPE_SUB_TYPE;
-const SERIAL_261_TRAN_TYPE = SERIAL_261_DATA.tranTypeSubType ?? TRAN_TYPE_SUB_TYPE;
 
 const SERIAL_245_DEBIT = SERIAL_245_DATA.debits?.[0];
 const SERIAL_245_CREDIT = SERIAL_245_DEBIT?.credits?.[0] ?? SERIAL_245_DATA.credits?.[0];
@@ -29,10 +22,10 @@ const SERIAL_261_CREDIT = SERIAL_261_DEBIT?.credits?.[0] ?? SERIAL_261_DATA.cred
 
 const SERIAL_245_DEBIT_ACCOUNT = SERIAL_245_DEBIT?.accountId ?? '';
 const SERIAL_245_CREDIT_ACCOUNT = SERIAL_245_CREDIT?.accountId ?? '';
-const SERIAL_261_DEBIT_ACCOUNT = SERIAL_261_DEBIT?.accountId ?? SERIAL_245_DEBIT_ACCOUNT;
-const SERIAL_261_CREDIT_ACCOUNT = SERIAL_261_CREDIT?.accountId ?? SERIAL_245_CREDIT_ACCOUNT;
-const SERIAL_245_AMOUNT = SERIAL_245_DEBIT?.amount ?? '100';
-const SERIAL_261_AMOUNT = SERIAL_261_DEBIT?.amount ?? SERIAL_245_AMOUNT;
+const SERIAL_261_DEBIT_ACCOUNT = SERIAL_261_DEBIT?.accountId ?? '';
+const SERIAL_261_CREDIT_ACCOUNT = SERIAL_261_CREDIT?.accountId ?? '';
+const SERIAL_245_AMOUNT = SERIAL_245_DEBIT?.amount ?? '';
+const SERIAL_261_AMOUNT = SERIAL_261_DEBIT?.amount ?? '';
 const SERIAL_245_CHARGE_EVENT = SERIAL_245_DEBIT?.debitChargeEventId ?? '';
 const SERIAL_261_CHARGE_EVENT = SERIAL_261_DEBIT?.debitChargeEventId ?? '';
 
@@ -62,25 +55,28 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       console.log('Selecting Core Server...');
       await tmPage.selectCoreServer();
 
+      const SERIAL_245_MENU_CODE = SERIAL_245_DATA.menuCode;
+      const SERIAL_245_FUNCTION_OPTION = SERIAL_245_DATA.functionOption;
+
       // HCCS pre-validation and pre-HTM HACLINQ account checks.
-      await tmPage.ensureSolContext(SERIAL_245_SOL_ID, 'HTM');
+      await tmPage.ensureSolContext(SERIAL_245_DATA.solId, SERIAL_245_MENU_CODE);
       await tmPage.performHaclinqPreValidation([SERIAL_245_DEBIT_ACCOUNT, SERIAL_245_CREDIT_ACCOUNT]);
 
-      // Step 2: Type menu option "HTM" in finacle.
-      console.log('Searching for HTM...');
-      await tmPage.searchTransactionManagement('HTM');
+      // Step 2: Type menu option in finacle.
+      console.log(`Searching for ${SERIAL_245_MENU_CODE}...`);
+      await tmPage.searchTransactionManagement(SERIAL_245_MENU_CODE);
       await page.waitForTimeout(3000);
 
-      // Step 3: Function - A - Add, Sol id, transaction date today (defaulted),
+      // Step 3: Function, Sol id, transaction date today (defaulted),
       // Transaction type/subtype, then Go.
-      console.log('Selecting Add function...');
-      await tmPage.selectHtmFunction('A');
+      console.log(`Selecting ${SERIAL_245_FUNCTION_OPTION} function...`);
+      await tmPage.selectHtmFunction(SERIAL_245_FUNCTION_OPTION);
 
       console.log('Entering Sol id...');
-      await tmPage.enterHtmSolId(SERIAL_245_SOL_ID);
+      await tmPage.enterHtmSolId(SERIAL_245_DATA.solId);
 
       console.log('Selecting transaction type/subtype...');
-      await tmPage.selectHtmTranTypeSubType(SERIAL_245_TRAN_TYPE);
+      await tmPage.selectHtmTranTypeSubType(SERIAL_245_DATA.tranTypeSubType);
 
       console.log('Clicking Go button...');
       await tmPage.clickHtmGo();
@@ -93,7 +89,7 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       await tmPage.enterHtmAccountId(SERIAL_245_DEBIT_ACCOUNT);
       await tmPage.enterHtmAmount(SERIAL_245_AMOUNT, true);
       await tmPage.enterHtmChargeEventId(SERIAL_245_CHARGE_EVENT);
-      await tmPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      await tmPage.setHtmPartTranFields({ options: SERIAL_245_DEBIT?.debitOptions });
       await tmPage.clickHtmAdd();
 
       // Step 8-10: Credit part transaction - switch to Credit, enter credit a/c id
@@ -102,7 +98,7 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       await tmPage.selectHtmCredit();
       await tmPage.enterHtmAccountId(SERIAL_245_CREDIT_ACCOUNT);
       await tmPage.enterHtmAmount(SERIAL_245_AMOUNT, true);
-      await tmPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      await tmPage.setHtmPartTranFields({ options: SERIAL_245_CREDIT?.creditOptions });
       await tmPage.clickHtmListAllGo();
       await tmPage.clickHtmBack();
 
@@ -139,25 +135,28 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       console.log('Selecting Core Server...');
       await tmPage.selectCoreServer();
 
+      const SERIAL_261_MENU_CODE = SERIAL_261_DATA.menuCode;
+      const SERIAL_261_FUNCTION_OPTION = SERIAL_261_DATA.functionOption;
+
       // HCCS pre-validation and pre-HTM HACLINQ account checks.
-      await tmPage.ensureSolContext(SERIAL_261_SOL_ID, 'HTM');
+      await tmPage.ensureSolContext(SERIAL_261_DATA.solId, SERIAL_261_MENU_CODE);
       await tmPage.performHaclinqPreValidation([SERIAL_261_DEBIT_ACCOUNT, SERIAL_261_CREDIT_ACCOUNT]);
 
-      // Step 2: Type menu option "HTM" in finacle.
-      console.log('Searching for HTM...');
-      await tmPage.searchTransactionManagement('HTM');
+      // Step 2: Type menu option in finacle.
+      console.log(`Searching for ${SERIAL_261_MENU_CODE}...`);
+      await tmPage.searchTransactionManagement(SERIAL_261_MENU_CODE);
       await page.waitForTimeout(3000);
 
-      // Step 3: Function - A - Add, Sol id, transaction date today (defaulted),
+      // Step 3: Function, Sol id, transaction date today (defaulted),
       // Transaction type/subtype, then Go.
-      console.log('Selecting Add function...');
-      await tmPage.selectHtmFunction('A');
+      console.log(`Selecting ${SERIAL_261_FUNCTION_OPTION} function...`);
+      await tmPage.selectHtmFunction(SERIAL_261_FUNCTION_OPTION);
 
       console.log('Entering Sol id...');
-      await tmPage.enterHtmSolId(SERIAL_261_SOL_ID);
+      await tmPage.enterHtmSolId(SERIAL_261_DATA.solId);
 
       console.log('Selecting transaction type/subtype...');
-      await tmPage.selectHtmTranTypeSubType(SERIAL_261_TRAN_TYPE);
+      await tmPage.selectHtmTranTypeSubType(SERIAL_261_DATA.tranTypeSubType);
 
       console.log('Clicking Go button...');
       await tmPage.clickHtmGo();
@@ -170,7 +169,7 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       await tmPage.enterHtmAccountId(SERIAL_261_DEBIT_ACCOUNT);
       await tmPage.enterHtmAmount(SERIAL_261_AMOUNT, true);
       await tmPage.enterHtmChargeEventId(SERIAL_261_CHARGE_EVENT);
-      await tmPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      await tmPage.setHtmPartTranFields({ options: SERIAL_261_DEBIT?.debitOptions });
       await tmPage.clickHtmAdd();
 
       // Step 8-10: Credit part transaction - switch to Credit, enter credit a/c id
@@ -181,7 +180,7 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
       await tmPage.enterHtmAccountId(SERIAL_261_CREDIT_ACCOUNT);
       await page.waitForTimeout(1000);
       await tmPage.enterHtmAmount(SERIAL_261_AMOUNT, true);
-      await tmPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      await tmPage.setHtmPartTranFields({ options: SERIAL_261_CREDIT?.creditOptions });
       await tmPage.clickHtmListAllGo();
       await tmPage.clickHtmBack();
 
@@ -219,7 +218,7 @@ test.describe(SAVINGS_FUNDING_ROW.testLabel ?? 'SP Account Funding - Serial 245/
 
       // Use Inquire to view the transaction and verify debit/credit order
       // The Inquire screen should show part transactions in the same order as Modify
-      await tmPage.searchTransactionManagement('HTM');
+      await tmPage.searchTransactionManagement(SERIAL_261_MENU_CODE);
       await page.waitForTimeout(3000);
 
       console.log('Selecting Inquire function...');

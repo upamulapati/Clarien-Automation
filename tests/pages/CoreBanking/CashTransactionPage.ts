@@ -28,7 +28,7 @@ export class CashTransactionPage {
     await this.accountPage.searchMenu(menuCode);
   }
 
-  async invokeCashMenu(menuCode: 'HCASHDEP' | 'HCASHWD', solId?: string): Promise<void> {
+  async invokeCashMenu(menuCode: string, solId?: string): Promise<void> {
     await this.selectCoreServer();
     await this.ensureSolContext(solId, menuCode);
     await this.page.waitForTimeout(3000);
@@ -55,7 +55,7 @@ export class CashTransactionPage {
   }
 
   // ===== Header fields =====
-  async selectFunction(code: 'A' | 'M' | 'V'): Promise<void> {
+  async selectFunction(code: string): Promise<void> {
     await this.accountPage.selectHtmFunction(code);
     const ok = await this.accountPage.selectOptionByLabel('Function', code);
     if (ok) console.log(`Selected Function = ${code}`);
@@ -118,11 +118,12 @@ export class CashTransactionPage {
     }
   }
 
-  async selectListAllPartTransaction(): Promise<void> {
+  async selectListAllPartTransaction(options?: string): Promise<void> {
     try {
-      // Set Options to 'L-LIST ALL PART TRANSACTIONS' and click Go, then Back,
-      // matching the standard transfer-maintenance flow.
-      await this.accountPage.setHtmPartTranFields({ options: 'L-LIST ALL PART TRANSACTIONS' });
+      // Set Options and click Go, then Back, matching the standard transfer-maintenance flow.
+      if (options) {
+        await this.accountPage.setHtmPartTranFields({ options });
+      }
       await this.page.waitForTimeout(1000);
       await this.accountPage.clickHtmListAllGo();
       await this.page.waitForTimeout(2000);
@@ -524,6 +525,14 @@ export class CashTransactionPage {
 
   async enterTransactionId(transactionId: string): Promise<void> {
     await this.accountPage.enterHtmTransactionId(transactionId);
+  }
+
+  async getTransactionDate(): Promise<string | null> {
+    return this.accountPage.getHtmTransactionDate();
+  }
+
+  async enterTransactionDate(date: string): Promise<void> {
+    await this.accountPage.enterHtmTransactionDate(date);
   }
 
   // ===== Status / error helpers =====

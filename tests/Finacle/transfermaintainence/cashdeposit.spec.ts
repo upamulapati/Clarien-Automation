@@ -4,7 +4,6 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { captureEvidence } from '../../helpers/evidence';
 import { CREDENTIALS } from '../../../data/credentials';
-import { DEFAULT_CUSTOMER } from '../../config/testData';
 import { recordTransactionId, updateSharedState } from '../../helpers/sharedState';
 import { TRANSFER_DATA } from '../../config/excelTestData';
 
@@ -22,7 +21,9 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
   for (const [index, stepDef] of TRANSFER_DATA.entries()) {
     const CASH_ROW: any = stepDef;
     const STEP: any = CASH_ROW.data ?? {};
-    if (STEP.testType !== 'cashDeposit' && STEP.menuCode !== 'HCASHDEP') continue;
+    if (['cashDepositSave', 'cashDepositModify', 'cashDepositVerify'].includes(STEP.testType)) continue;
+  if (STEP.testType !== 'cashDeposit' && STEP.menuCode !== 'HCASHDEP') continue;
+    if (!STEP.creditAccount || !STEP.creditAmount || !STEP.functionOption) continue;
     matchedCount++;
 
     const ACCOUNT_ID = STEP.creditAccount;
@@ -32,7 +33,7 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
     const SOL_ID = STEP.solId;
     const MENU_CODE = STEP.menuCode;
     const PART_TRAN_TYPE = STEP.partTranType;
-    const FUNCTION_OPTION = STEP.functionOption ?? 'A';
+    const FUNCTION_OPTION = STEP.functionOption;
     const DENOM_VALUE = STEP.denominationValue ?? '';
     const DENOM_QTY = STEP.denominationQuantity ?? '';
 
@@ -61,7 +62,7 @@ test.describe('HCASHDEP - Cash Deposit Post and Verify', () => {
     await cash.selectPartTranType(PART_TRAN_TYPE);
     await cash.enterAccountId(ACCOUNT_ID);
     await cash.enterAmount(AMOUNT);
-    await cash.selectListAllPartTransaction();
+    await cash.selectListAllPartTransaction(STEP.creditOptions);
     await captureEvidence(page, 'HCASHDEP transaction details entered', {
       accountId: ACCOUNT_ID,
       amount: AMOUNT,

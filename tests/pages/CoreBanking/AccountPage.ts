@@ -2601,7 +2601,7 @@ export class AccountPage {
   }
 
   // ============ HTM (Transaction Management) Methods ============
-  private async htmSetField(candidates: string[], value: string, label: string): Promise<void> {
+  private async htmSetField(candidates: string[], value: string, label: string): Promise<boolean> {
     const finwFrame = this.getFinwFrame();
     for (const candidate of candidates) {
       const inputs = [
@@ -2619,13 +2619,14 @@ export class AccountPage {
             await input.press('Tab').catch(() => {});
             await this.page.waitForTimeout(800);
             console.log(`Set ${label} = ${value}`);
-            return;
+            return true;
           }
         } catch {}
       }
     }
     const ok = await this.fillByLabel(label, value).catch(() => false);
     if (!ok) console.log(`Could not set ${label} = ${value}`);
+    return ok;
   }
 
   private async htmSetSelect(candidates: string[], value: string, label: string): Promise<void> {
@@ -2770,7 +2771,7 @@ export class AccountPage {
     await this.page.waitForTimeout(800);
   }
 
-  async selectHtmFunction(code: 'A' | 'D' | 'I' | 'M' | 'P' | 'V' | 'C' | 'T') {
+  async selectHtmFunction(code: string) {
     await this.htmSetSelect(['funcCode'], code, 'Function');
     console.log(`Selected HTM function: ${code}`);
   }
@@ -2782,7 +2783,15 @@ export class AccountPage {
 
 
   async enterHtmAccountId(accountId: string) {
-    await this.htmSetField(['acctId', 'accountId', 'acctNum'], accountId, 'A/c. ID');
+    const ok = await this.htmSetField(['acctId', 'accountId', 'acctNum'], accountId, 'A/c. ID');
+    if (!ok) {
+      // Fallback to known Finacle account-id field ids (display and hidden variants)
+      await this.setTextByCandidates(
+        ['foracid_ui', 'foracid', 'acctId_ui', 'acctId', 'tm.acctId', 'accountId', 'accountNumber', 'acctNum'],
+        accountId,
+        'A/c. ID'
+      );
+    }
     console.log(`Entered HTM account ID: ${accountId}`);
   }
 
@@ -3389,23 +3398,89 @@ export class AccountPage {
     }
   }
 
-  async enterHtmTransactionDate(date: string) {
+  async getHtmTransactionDate(): Promise<string | null> {
     try {
       const finwFrame = this.getFinwFrame();
-      const candidates = ['#tranDate', '#tran_date', 'input[name="tranDate"]', 'input[name="tran_date"]', '#transDate', 'input[name="transDate"]'];
+      const candidates = ['#tranDate', '#tran_date', 'input[name="tranDate"]', 'input[name="tran_date"]', '#transDate', 'input[name="transDate"]', '#txnDate', '#transactionDate'];
       for (const sel of candidates) {
         const el = finwFrame.locator(sel).first();
-        if (await el.count() > 0 && await el.isVisible({ timeout: 3000 }).catch(() => false)) {
-          await el.fill(date);
+        if (await el.count() > 0) {
+          const val = await el.inputValue().catch(() => '');
+          if (val) {
+            console.log(`Read HTM Transaction Date from ${sel}: ${val}`);
+            return val;
+          }
+        }
+      }
+      // Fallback: search for a label/cell containing "Transaction Date"
+      const dateFromLabel = await finwFrame.evaluate(() => {
+        const cells = Array.from(document.querySelectorAll('td, th, span'));
+        const dateCell = cells.find((el) => /^transaction date$/i.test((el.textContent || '').trim()));
+        if (!dateCell) return null;
+        const next = dateCell.nextElementSibling;
+        if (!next) return null;
+        const input = next.querySelector('input, select, textarea') as HTMLInputElement | HTMLSelectElement | null;
+        if (input) return input.value;
+        return (next.textContent || '').trim();
+      });
+      if (dateFromLabel) {
+        console.log(`Read HTM Transaction Date from label sibling: ${dateFromLabel}`);
+        return dateFromLabel;
+      }
+      console.log('HTM Transaction Date not found on screen');
+      return null;
+    } catch (e) {
+      console.log(`Could not read HTM Transaction Date: ${e}`);
+      return null;
+    }
+  }
+
+  async enterHtmTransactionDate(date: string) {
+    const finwFrame = this.getFinwFrame();
+    const selectors = [
+      '#tranDate', '#tran_date', 'input[name="tranDate"]', 'input[name="tran_date"]', '#transDate', 'input[name="transDate"]', '#txnDate', '#transactionDate'
+    ];
+    for (const sel of selectors) {
+      try {
+        const el = finwFrame.locator(sel).first();
+        if ((await el.count() > 0) && (await el.isVisible({ timeout: 3000 }).catch(() => false))) {
+          try {
+            await el.fill(date);
+          } catch {
+            await el.evaluate((input: HTMLInputElement, val: string) => {
+              input.value = val;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+              input.dispatchEvent(new Event('change', { bubbles: true }));
+            }, date);
+          }
+          // For Finacle display-only date inputs (id/name ends with _ui), update the hidden backend input too.
+          await el.evaluate((input: HTMLInputElement, val: string) => {
+            const updateHidden = (idOrName: string) => {
+              const hidden = document.querySelector(`input[id="${idOrName}"]`) as HTMLInputElement | null;
+              if (hidden) {
+                hidden.value = val;
+                hidden.dispatchEvent(new Event('input', { bubbles: true }));
+                hidden.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+            };
+            if (input.id && input.id.endsWith('_ui')) updateHidden(input.id.replace('_ui', ''));
+            if (input.name && input.name.endsWith('_ui')) {
+              const base = input.name.replace('_ui', '');
+              const hiddenByName = document.querySelector(`input[name="${base}"], input[name="${base}_hdn"]`) as HTMLInputElement | null;
+              if (hiddenByName) {
+                hiddenByName.value = val;
+                hiddenByName.dispatchEvent(new Event('input', { bubbles: true }));
+                hiddenByName.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+            }
+          }, date);
           await this.page.waitForTimeout(1000);
           console.log(`Entered HTM Transaction Date: ${date} (via ${sel})`);
           return;
         }
-      }
-      console.log('HTM Transaction Date field not found (may be auto-filled), skipping');
-    } catch (e) {
-      console.log(`Could not enter HTM Transaction Date, skipping: ${e}`);
+      } catch {}
     }
+    console.log('HTM Transaction Date field not found (may be auto-filled), skipping');
   }
 
   async readHtmPartTransaction(label: string): Promise<{ account: string; amount: string }> {
@@ -3553,6 +3628,15 @@ export class AccountPage {
       } else {
         await this.selectHtmCredit();
       }
+
+      await captureEvidence(this.page, `HTM part transaction ${i + 1}/${entries.length} (${entry.type}) before entry`, {
+        index: i + 1,
+        total: entries.length,
+        accountId: entry.accountId,
+        amount: entry.amount,
+        type: entry.type,
+      });
+
       await this.enterHtmAccountId(entry.accountId);
       await this.enterHtmAmount(entry.amount, true);
 
@@ -3565,15 +3649,26 @@ export class AccountPage {
         : (entry.fields?.creditChargeEventId ?? '');
       await this.enterHtmChargeEventId(chargeEventId);
 
+      await captureEvidence(this.page, `HTM part transaction ${i + 1}/${entries.length} (${entry.type}) after entry`, {
+        index: i + 1,
+        total: entries.length,
+        accountId: entry.accountId,
+        amount: entry.amount,
+        type: entry.type,
+      });
+
       if (i === entries.length - 1) {
-        // On the final part transaction, list all, go back, and save (do not Add the final record).
+        // Add the final part transaction, then list all, go back, and save.
+        await this.clickHtmAdd();
+
         const listAllOptions =
           (entry.type === 'D' ? entry.fields?.debitOptions : entry.fields?.creditOptions) ||
           entry.fields?.options ||
           (entry.type === 'D' ? data.debitOptions : data.creditOptions) ||
-          data.options ||
-          'L-LIST ALL PART TRANSACTIONS';
-        await this.setHtmPartTranFields({ options: listAllOptions });
+          data.options;
+        if (listAllOptions) {
+          await this.setHtmPartTranFields({ options: listAllOptions });
+        }
         await this.clickHtmListAllGo();
         await this.clickHtmBack();
         this.resetDialogCapture();
@@ -3602,6 +3697,15 @@ export class AccountPage {
       } else {
         await this.selectHtmCredit();
       }
+
+      await captureEvidence(this.page, `HTM part transaction ${i + 1}/${entries.length} (${entry.type}) before entry`, {
+        index: i + 1,
+        total: entries.length,
+        accountId: entry.accountId,
+        amount: entry.amount,
+        type: entry.type,
+      });
+
       await this.enterHtmAccountId(entry.accountId);
       await this.enterHtmAmount(entry.amount, true);
 
@@ -3614,15 +3718,26 @@ export class AccountPage {
         : (entry.fields?.creditChargeEventId ?? '');
       await this.enterHtmChargeEventId(chargeEventId);
 
+      await captureEvidence(this.page, `HTM part transaction ${i + 1}/${entries.length} (${entry.type}) after entry`, {
+        index: i + 1,
+        total: entries.length,
+        accountId: entry.accountId,
+        amount: entry.amount,
+        type: entry.type,
+      });
+
       if (i === entries.length - 1) {
-        // On the final part transaction, list all, go back, and post (do not Add the final record).
+        // Add the final part transaction, then list all, go back, and post.
+        await this.clickHtmAdd();
+
         const listAllOptions =
           (entry.type === 'D' ? entry.fields?.debitOptions : entry.fields?.creditOptions) ||
           entry.fields?.options ||
           (entry.type === 'D' ? data.debitOptions : data.creditOptions) ||
-          data.options ||
-          'L-LIST ALL PART TRANSACTIONS';
-        await this.setHtmPartTranFields({ options: listAllOptions });
+          data.options;
+        if (listAllOptions) {
+          await this.setHtmPartTranFields({ options: listAllOptions });
+        }
         await this.clickHtmListAllGo();
         await this.clickHtmBack();
         this.resetDialogCapture();
