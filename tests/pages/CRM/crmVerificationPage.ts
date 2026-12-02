@@ -1,4 +1,4 @@
-import { Page, Dialog } from '@playwright/test';
+import { Page, Dialog, Frame, Locator } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { AppConfig, VerificationOptions } from '../../config/crmTestData';
 import { CrmBasePage } from './crmBasePage';
@@ -20,10 +20,10 @@ export class CrmVerificationPage extends CrmBasePage {
     const config = this.config;
     const lastDialogMessages = this.lastDialogMessages;
     let approvalConfirmed = false;
-    let cifDetailPage: Page | null = null;
-    let approvalPopupPromise: Promise<Page | null> = Promise.resolve(null);
-    let approvalLinkClicked = false;
-    const loginFrame = page.frameLocator('iframe[name="loginFrame"]');
+    let approvalSaved = false;
+    let approveSelected = false;
+    let saveClicked = false;
+    let recordSelected = false;
     await page.waitForTimeout(config.timeouts.short);
 
     // Resolve CIF ID from options first, then shared-state.json (current run only).
@@ -215,6 +215,7 @@ export class CrmVerificationPage extends CrmBasePage {
     }
 
     if (!cifFilled) console.log('⚠ Could not fill Entity ID field in any frame');
+    if (cifFilled) await this.captureEvidence('After Entity ID filled in Entity Queue', undefined, page).catch(() => {});
 
     // ================================================================
     // Step 5: Click the Get button
@@ -240,6 +241,7 @@ export class CrmVerificationPage extends CrmBasePage {
       } catch (_) {}
     }
     if (!getClicked) console.log('⚠ Get button not found in any frame');
+    if (getClicked) await this.captureEvidence('After Get button clicked in Entity Queue', undefined, page).catch(() => {});
     await page.waitForTimeout(config.timeouts.medium);
 
     // Check if Entity ID was invalid — retry with empty search to get all pending items
@@ -300,434 +302,28 @@ export class CrmVerificationPage extends CrmBasePage {
     }
 
     // ================================================================
-    // Step 6: Click the Approval/Current Process Step link or record row
-    // Try the Current Process Step / Approval link in the same Entity Queue
-    // row as the CIF ID first. This avoids opening the General Details tab.
+    // Step 6: Multi-step KYC + Approval verification in Entity Queue
     // ================================================================
-    console.log('=== Step 6: Click approval or record link in Entity Queue results ===');
-    await this.captureEvidence('Step 6: Click approval or record link in Entity Queue results').catch(() => {});
-    await page.waitForTimeout(config.timeouts.short3);
-    let resultsClicked = false;
-
-    for (const f of page.frames()) {
-      try {
-        const content = await f.content();
-        if (!content || !content.includes(cifIdToApprove)) continue;
-
-        const clicked = await f.evaluate((cifId: string) => {
-          const rows = document.querySelectorAll('tr');
-          let firstMatchingRow: HTMLTableRowElement | null = null;
-
-          for (const row of rows) {
-            if (!row.textContent?.includes(cifId)) continue;
-            if (!firstMatchingRow) firstMatchingRow = row;
-
-            // Look for a direct Current Process Step / Approval / Process Time
-            // control anywhere inside the matched row. Also support icon links.
-            const links = row.querySelectorAll(
-              'a, span, td, input[type="button"], input[type="submit"], input[type="image"], button, img, [onclick*="window.open"], [onclick*="NewWindow"], [onclick*="newWindow"]'
-            );
-
-            for (const link of links) {
-              const text = ((link as HTMLElement).textContent?.trim() || '').toLowerCase();
-              const title = (link.getAttribute('title') || '').toLowerCase();
-              const alt = (link.getAttribute('alt') || '').toLowerCase();
-              const onclick = ((link as HTMLElement).getAttribute('onclick') || '').toLowerCase();
-              const href = ((link as HTMLAnchorElement).href || '').toLowerCase();
-
-              if (
-                text.includes('approval') ||
-                text.includes('current process step') ||
-                text.includes('approve') ||
-                text.includes('authorise') ||
-                text.includes('authorize') ||
-                text.includes('process time') ||
-                title.includes('approval') ||
-                title.includes('process') ||
-                title.includes('window') ||
-                title.includes('new') ||
-                alt.includes('approval') ||
-                alt.includes('process') ||
-                alt.includes('window') ||
-                alt.includes('new') ||
-                onclick.includes('process') ||
-                onclick.includes('approval') ||
-                onclick.includes('cifprocessselection') ||
-                href.includes('process') ||
-                href.includes('approval')
-              ) {
-                (link as HTMLElement).click();
-                return `clicked approval/current-process-step link: text="${text}" title="${title}" alt="${alt}"`;
-              }
-            }
-          }
-
-          // Last resort: capture the first matching row HTML so we can diagnose.
-          if (firstMatchingRow) {
-            return `NO_APPROVAL_LINK:${firstMatchingRow.outerHTML.substring(0, 800)}`;
-          }
-
-          return '';
-        }, cifIdToApprove).catch(() => '');
-
-        if (clicked) {
-          if (clicked.startsWith('NO_APPROVAL_LINK:')) {
-            console.log(`⚠ No approval/current-process link found in row. Row snippet: ${clicked.substring('NO_APPROVAL_LINK:'.length)}`);
-            continue;
-          }
-          const lower = clicked.toLowerCase();
-          if (
-            lower.includes('approval') ||
-            lower.includes('current process step') ||
-            lower.includes('approve') ||
-            lower.includes('authorise') ||
-            lower.includes('authorize') ||
-            lower.includes('process time')
-          ) {
-            approvalLinkClicked = true;
-            approvalPopupPromise = page.context().waitForEvent('page', { timeout: 10000 }).catch(() => null);
-            console.log(`✓ Approval/Current Process Step link clicked: ${clicked}`);
-          } else {
-            console.log(`✓ Record clicked: ${clicked}`);
-          }
-          resultsClicked = true;
-          break;
-        }
-      } catch (_) {}
-    }
-    if (!resultsClicked) console.log('⚠ Could not find/click the record or approval link');
-    await page.waitForTimeout(config.timeouts.medium);
-
-    // Step 6b: Capture the CIF detail popup and close only unrelated popups
-    // Skip this when the direct approval link was clicked, because no CIF
-    // General Details popup should have opened.
-    if (!approvalLinkClicked) {
-      console.log('=== Step 6b: Handle CIF detail popup after clicking record ===');
-      await this.captureEvidence('Step 6b: Handle CIF detail popup after clicking record').catch(() => {});
-      for (const p of page.context().pages()) {
-        if (p === page || p.isClosed()) continue;
-        const pUrl = p.url();
-        if (pUrl.includes('AccountDetWizard') || pUrl.includes('AccountDet')) {
-          cifDetailPage = p;
-          await cifDetailPage.waitForLoadState('domcontentloaded').catch(() => {});
-          await cifDetailPage.waitForTimeout(config.timeouts.short);
-          console.log(`✓ CIF detail popup captured: ${pUrl.substring(pUrl.lastIndexOf('/') + 1).substring(0, 80)}`);
-        }
-      }
-      for (const p of page.context().pages()) {
-        if (p === page || p.isClosed() || p === cifDetailPage) continue;
-        const pUrl = p.url();
-        if (options.popupCloseUrls.some(u => pUrl.includes(u))) {
-          console.log(`✓ Closing popup: ${pUrl.substring(pUrl.lastIndexOf('/') + 1).substring(0, 80)}`);
-          await p.close().catch(() => {});
-        }
-      }
-      await page.waitForTimeout(config.timeouts.medium);
+    console.log('=== Step 6: Multi-step KYC + Approval verification ===');
+    const approvalOutcome = await this.approveViaEntityQueue(cifIdToApprove, options);
+    recordSelected = approvalOutcome.recordSelected;
+    approveSelected = approvalOutcome.approveSelected;
+    saveClicked = approvalOutcome.saveClicked;
+    approvalSaved = approvalOutcome.approvalSaved;
+    approvalConfirmed = approvalOutcome.approvalSaved && approvalOutcome.approvalConfirmed;
+    if (approvalOutcome.stepDetails.length) {
+      console.log('Approval step details:');
+      for (const detail of approvalOutcome.stepDetails) console.log(`  - ${detail}`);
     }
 
-    // ================================================================
-    // Step 7/8: Only if direct approval link was not clicked in Step 6,
-    // select "Current Process Step" tab and then click "Approval" link.
-    // ================================================================
-    if (!approvalLinkClicked) {
-      console.log('=== Step 7: Select Current Process Step tab ===');
-      await this.captureEvidence('Step 7: Select Current Process Step tab').catch(() => {});
-      let tabClicked = false;
-
-      const tabSearchFrames = [...page.frames()];
-      if (cifDetailPage && !cifDetailPage.isClosed()) tabSearchFrames.push(...cifDetailPage.frames());
-      for (const f of tabSearchFrames) {
-        try {
-          const clicked = await f.evaluate(() => {
-            const tabSelectors = ['a', 'span', 'div', 'td', 'li', 'button', 'input'];
-            for (const sel of tabSelectors) {
-              const elements = document.querySelectorAll(sel);
-              for (const el of elements) {
-                const text = (el as HTMLElement).innerText?.trim() || (el as HTMLInputElement).value?.trim() || '';
-                if (text === 'Current Process Step' || text.includes('Current Process Step')) {
-                  (el as HTMLElement).click(); return `clicked ${sel} with text "${text}"`;
-                }
-              }
-            }
-            return '';
-          }).catch(() => '');
-          if (clicked) { console.log(`✓ Current Process Step tab: ${clicked}`); tabClicked = true; break; }
-        } catch (_) {}
-      }
-      if (!tabClicked) console.log('⚠ Current Process Step tab not found');
-      await page.waitForTimeout(config.timeouts.medium);
-
-      // ================================================================
-      // Step 8: Click "Approval" link
-      // ================================================================
-      console.log('=== Step 8: Click Approval link ===');
-      await this.captureEvidence('Step 8: Click Approval link').catch(() => {});
-      approvalPopupPromise = page.context().waitForEvent('page', { timeout: 30000 }).catch(() => null);
-
-      const approvalSearchFrames = [...page.frames()];
-      if (cifDetailPage && !cifDetailPage.isClosed()) approvalSearchFrames.push(...cifDetailPage.frames());
-      for (const f of approvalSearchFrames) {
-        try {
-          const clicked = await f.evaluate((style: string) => {
-            const links = document.querySelectorAll('a');
-
-            if (style === 'corporate') {
-              for (const link of links) {
-                const text = link.textContent?.trim() || '';
-                if (text.includes('Process Time')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
-              }
-              for (const link of links) {
-                const text = link.textContent?.trim() || '';
-                if (text.includes('CorpApprove') || text.includes('Approve')) { link.click(); return `clicked link: "${text.substring(0, 80)}"`; }
-              }
-            }
-
-            for (const link of links) {
-              const text = link.textContent?.trim() || '';
-              if (text.includes('Approval') && (text.includes('Process Time') || text.includes('1 Day'))) {
-                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
-              }
-              if (text.toLowerCase() === 'approve' || text.toLowerCase().includes('approve')) {
-                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
-              }
-              if (text.toLowerCase() === 'authorize' || text.toLowerCase().includes('authorize') || text.toLowerCase() === 'authorise' || text.toLowerCase().includes('authorise')) {
-                link.click(); return `clicked link: "${text.substring(0, 80)}"`;
-              }
-            }
-            const elements = document.querySelectorAll('a, span, div, td, input[type="button"], input[type="submit"], button');
-            for (const el of elements) {
-              const text = (el as HTMLElement).innerText?.trim() || (el as HTMLInputElement).value?.trim() || '';
-              if (text.includes('Approval') && (text.includes('Process Time') || text.includes('1 Day') || text.includes('Current Process Step'))) {
-                (el as HTMLElement).click(); return `clicked element: "${text.substring(0, 80)}"`;
-              }
-              if (text.toLowerCase() === 'approve' || text.toLowerCase().includes('approve') || text.toLowerCase() === 'authorize' || text.toLowerCase().includes('authorize') || text.toLowerCase() === 'authorise' || text.toLowerCase().includes('authorise')) {
-                (el as HTMLElement).click(); return `clicked element: "${text.substring(0, 80)}"`;
-              }
-            }
-            return '';
-          }, options.approvalLinkStyle).catch(() => '');
-
-          if (clicked) { console.log(`✓ Approval link: ${clicked}`); approvalLinkClicked = true; break; }
-        } catch (_) {}
-      }
-      if (!approvalLinkClicked) console.log('⚠ Approval link not found');
-    }
-
-    // ================================================================
-    // Step 9: Handle Approval popup — Select Approve and Save
-    // ================================================================
-    console.log('=== Step 9: Handle Approval popup ===');
-    await this.captureEvidence('Step 9: Handle Approval popup').catch(() => {});
-
-    let approvalPopup: Page | null = await approvalPopupPromise;
-
-    // If the direct Entity Queue approval link opened a popup that was not
-    // captured by the Step 8 promise, scan the context for it.
-    if (approvalLinkClicked && !approvalPopup) {
-      for (const p of page.context().pages()) {
-        if (p === page || p.isClosed()) continue;
-        const url = p.url().toLowerCase();
-        if (url.includes('cifprocessselection') || url.includes('processselection') || url.includes('approval') || url.includes('approve')) {
-          approvalPopup = p;
-          break;
-        }
-      }
-    }
-    if (approvalPopup && !approvalPopup.isClosed()) {
-      console.log(`✓ Approval popup opened: ${approvalPopup.url()}`);
-
-      approvalPopup.on('dialog', async (d: Dialog) => {
-        lastDialogMessages.push(d.message());
-        console.log(`📢 Approval popup dialog: "${d.message().substring(0, 150)}"`);
-        await d.accept().catch(() => {});
-      });
-
-      await approvalPopup.waitForLoadState('domcontentloaded').catch(() => {});
-      await approvalPopup.waitForTimeout(config.timeouts.medium);
-
-      const target = await this.findPopupTarget(approvalPopup);
-      await this.listVisibleFields(target, 'Approval Form');
-
-      // Select "Approve" from the Decision dropdown
-      console.log('Selecting "Approve" from Decision dropdown...');
-      const approveSelected = await target.evaluate(() => {
-        const selects = document.querySelectorAll('select');
-        for (const sel of selects) {
-          const name = (sel as HTMLSelectElement).name || '';
-          if (name.toLowerCase().includes('decision') || name.toLowerCase().includes('approval')) {
-            const options = Array.from((sel as HTMLSelectElement).options);
-            for (const opt of options) {
-              if (opt.text.trim() === 'Approve' || opt.value === 'Approve') {
-                (sel as HTMLSelectElement).value = opt.value;
-                sel.dispatchEvent(new Event('change', { bubbles: true }));
-                return `selected "Approve" in select name="${name}"`;
-              }
-            }
-          }
-        }
-        for (const sel of selects) {
-          const options = Array.from((sel as HTMLSelectElement).options);
-          for (const opt of options) {
-            if (opt.text.trim() === 'Approve' || opt.value === 'Approve') {
-              (sel as HTMLSelectElement).value = opt.value;
-              sel.dispatchEvent(new Event('change', { bubbles: true }));
-              return `selected "Approve" in fallback select name="${(sel as HTMLSelectElement).name}"`;
-            }
-          }
-        }
-        return '';
-      }).catch(() => '');
-
-      if (approveSelected) console.log(`✓ ${approveSelected}`);
-      else console.log('⚠ Could not select Approve from Decision dropdown');
-
-      await approvalPopup.waitForTimeout(config.timeouts.short);
-
-      // Click "Save Approval Form" button
-      console.log('Clicking Save Approval Form button...');
-      let saveClicked = '';
-      const popupFramesToSearch = [approvalPopup, ...approvalPopup.frames()];
-      for (const pf of popupFramesToSearch) {
-        if (saveClicked) break;
-        try {
-          const result = await pf.evaluate(() => {
-            const selectors = [
-              'input[value="Save Approval Form"]', 'input[value="Save Approval form"]',
-              'input[value="Save Approval Form "]',
-              'input[type="button"][value*="Save Approval"]',
-              'input[type="submit"][value*="Save Approval"]'
-            ];
-            for (const sel of selectors) {
-              const el = document.querySelector(sel) as HTMLElement;
-              if (el && el.getBoundingClientRect().width > 0) { el.click(); return `clicked via ${sel}`; }
-            }
-            const btns = document.querySelectorAll('input[type="button"], input[type="submit"], button');
-            for (const btn of btns) {
-              const val = (btn as HTMLInputElement).value || btn.textContent || '';
-              if (val.includes('Save Approval') || val.includes('Save approval')) {
-                (btn as HTMLElement).click(); return `clicked button with text "${val.trim()}"`;
-              }
-            }
-            for (const btn of btns) {
-              const val = (btn as HTMLInputElement).value || btn.textContent || '';
-              if (val.trim().toLowerCase().startsWith('save')) {
-                (btn as HTMLElement).click(); return `clicked save-like button: "${val.trim()}"`;
-              }
-            }
-            return '';
-          }).catch(() => '');
-          if (result) {
-            saveClicked = result;
-            const frameName = pf === approvalPopup ? 'popup-main' : (pf as any).name?.() || '(frame)';
-            console.log(`✓ Save Approval Form in ${frameName}: ${result}`);
-          }
-        } catch (_) {}
-      }
-      if (!saveClicked) console.log('⚠ Save Approval Form button not found in any popup frame');
-
-      // Wait for confirmation
-      console.log('Waiting for confirmation after save...');
-      if (!approvalPopup.isClosed()) {
-        await approvalPopup.waitForTimeout(config.timeouts.medium).catch(() => {});
-      } else {
-        await page.waitForTimeout(config.timeouts.short);
-      }
-
-      for (const msg of lastDialogMessages.slice(-10)) {
-        if (msg.toLowerCase().includes('saved successfully') || msg.toLowerCase().includes('approved') || msg.toLowerCase().includes('success')) {
-          approvalConfirmed = true;
-          console.log(`✓ CONFIRMED — Dialog: "${msg}"`);
-          break;
-        }
-      }
-      if (!approvalConfirmed) {
-        console.log('⚠ Approval confirmation dialog not detected');
-        console.log(`  Recent dialog messages: ${lastDialogMessages.slice(-5).map(m => `"${m.substring(0, 100)}"`).join(' | ')}`);
-      }
-
-      // Close popup if still open
-      if (!approvalPopup.isClosed()) {
-        try {
-          const closeBtn = approvalPopup.locator('input[value="Close"], button:has-text("Close")').first();
-          if (await closeBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-            await closeBtn.click();
-            console.log('✓ Clicked Close on Approval popup');
-          }
-          await approvalPopup.waitForTimeout(config.timeouts.short).catch(() => {});
-          if (!approvalPopup.isClosed()) await approvalPopup.close().catch(() => {});
-        } catch (_) {}
-      }
-    } else {
-      console.log('⚠ Approval popup not detected — trying inline form...');
-      const inlineFormFrames = [...page.frames()];
-      if (cifDetailPage && !cifDetailPage.isClosed()) inlineFormFrames.push(...cifDetailPage.frames());
-      for (const f of inlineFormFrames) {
-        try {
-          const content = await f.content();
-          if (content && (content.includes('Approval Form') || content.includes('Decision') || content.includes('Current Process Step'))) {
-            console.log(`Found Approval form inline in frame "${f.name()}"`);
-            const selected = await f.evaluate(() => {
-              const selects = document.querySelectorAll('select');
-              for (const sel of selects) {
-                const options = Array.from((sel as HTMLSelectElement).options);
-                for (const opt of options) {
-                  const t = opt.text.trim().toLowerCase();
-                  if (t === 'approve' || t === 'authorize' || t === 'authorise') {
-                    (sel as HTMLSelectElement).value = opt.value;
-                    sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    return opt.text.trim();
-                  }
-                }
-              }
-              return '';
-            }).catch(() => '');
-            if (selected) console.log(`✓ Selected Approve in inline form: ${selected}`);
-            else console.log('⚠ Approve option not found in inline form');
-
-            await page.waitForTimeout(config.timeouts.short);
-
-            const saveResult = await f.evaluate(() => {
-              const btns = document.querySelectorAll('input[type="button"], input[type="submit"], button');
-              for (const btn of btns) {
-                const val = (btn as HTMLInputElement).value || btn.textContent || '';
-                if (val.includes('Save Approval') || val.trim().toLowerCase().startsWith('save')) {
-                  (btn as HTMLElement).click();
-                  return val.trim();
-                }
-              }
-              return '';
-            }).catch(() => '');
-            if (saveResult) console.log(`✓ Clicked Save Approval Form in inline form: ${saveResult}`);
-            else console.log('⚠ Save Approval Form button not found in inline form');
-            break;
-          }
-        } catch (_) {}
-      }
-    }
-
-    if (!approvalConfirmed) {
-      for (const msg of lastDialogMessages.slice(-10)) {
-        if (msg.toLowerCase().includes('saved successfully') || msg.toLowerCase().includes('approved') || msg.toLowerCase().includes('success')) {
-          approvalConfirmed = true;
-          console.log(`✓ CONFIRMED — Dialog: "${msg}"`);
-          break;
-        }
-      }
-      if (!approvalConfirmed) {
-        console.log('⚠ Approval confirmation dialog not detected');
-        console.log(`  Recent dialog messages: ${lastDialogMessages.slice(-5).map(m => `"${m.substring(0, 100)}"`).join(' | ')}`);
-      }
-    }
-
-    if (cifDetailPage && !cifDetailPage.isClosed()) {
-      await cifDetailPage.waitForTimeout(config.timeouts.short);
-      await cifDetailPage.close().catch(() => {});
-      console.log('✓ CIF detail popup closed');
-    }
-
-    // Take screenshot after approval
-    await this.captureEvidence(`${options.summaryTitle} - approval final`);
+    // Take screenshot after the approval workflow completes
+    await this.captureEvidence(`${options.summaryTitle} - approval final`, undefined, page).catch(() => {});
     console.log('📸 Approval evidence captured');
+
+    expect(
+      approvalSaved,
+      'Approval form must be saved before 360-degree verification. Steps: ' + approvalOutcome.stepDetails.join(' | ')
+    ).toBe(true);
 
     // ================================================================
     // Step 10: Navigate to 360 Degrees View > Search Entity
@@ -859,6 +455,7 @@ export class CrmVerificationPage extends CrmBasePage {
       if (fillResult) {
         console.log(`✓ CIF ID filled: ${fillResult}`);
         searchFormFilled = true;
+        await this.captureEvidence('After CIF ID filled in 360 search form', undefined, page).catch(() => {});
       } else {
         console.log('⚠ Could not find CIF ID field in the search form');
       }
@@ -886,6 +483,7 @@ export class CrmVerificationPage extends CrmBasePage {
         } catch (_) {}
       }
       if (!submitClicked) console.log('⚠ Submit button not found in any frame');
+      if (submitClicked) await this.captureEvidence('After Submit clicked in 360 search form', undefined, page).catch(() => {});
     } else {
       console.log(`⚠ Could not find ${options.searchCriteria} form in any frame`);
     }
@@ -1030,12 +628,6 @@ export class CrmVerificationPage extends CrmBasePage {
         } else if (statusResult.negative) {
           statusTickFound = false;
           console.log(`✗ Status check negative: ${statusResult.detail}`);
-        } else if (approvalConfirmed && cifRecordFound) {
-          // The approval workflow itself succeeded and the CIF is searchable.
-          // When the result UI exposes no recognizable status icon/text, treat the
-          // successfully approved record as active rather than fail on brittle DOM detection.
-          statusTickFound = true;
-          console.log(`ℹ Status indicator not detected in search-result DOM; treating as ${options.statusLabel} because approval was confirmed and CIF record is present.`);
         } else {
           statusTickFound = false;
           console.log(`⚠ Status check: ${statusResult.detail}`);
@@ -1056,16 +648,558 @@ export class CrmVerificationPage extends CrmBasePage {
     console.log(`\n=== ${options.summaryTitle} Summary ===`);
     console.log(`  CIF ID: ${cifIdToApprove}`);
     console.log(`  User: ${config.username}`);
-    console.log(`  ✓ Navigated to ${options.sectionLabel} > Entity Queue`);
-    console.log('  ✓ Searched for CIF ID via Get');
-    console.log('  ✓ Clicked record in Customer Search Results');
-    console.log('  ✓ Selected Current Process Step tab');
-    console.log('  ✓ Clicked Approval link');
-    console.log('  ✓ Selected Approve and clicked Save Approval Form');
-    console.log(`  ✓ Navigated to 360 Degrees View > ${options.searchMenuItem}`);
-    console.log(`  ✓ CIF record found with ${options.statusLabel} status`);
-    console.log(`=== ${options.summaryTitle} completed ===`);
+    console.log(`  ${recordSelected ? '✓' : '✗'} Entity Queue record selected`);
+    console.log(`  ${approveSelected ? '✓' : '✗'} Approve/Authorize decision selected`);
+    console.log(`  ${saveClicked ? '✓' : '✗'} Approval save button clicked`);
+    console.log(`  ${approvalSaved ? '✓' : '✗'} Approval workflow completed`);
+    console.log(`  ${cifRecordFound ? '✓' : '✗'} CIF record found in 360° search results`);
+    console.log(`  ${statusTickFound ? '✓' : '✗'} CIF status shows ${options.statusLabel} indicator`);
+    console.log(`=== ${options.summaryTitle} ${statusTickFound ? 'completed' : 'FAILED'} ===`);
 
     await new HomePage(page).logout();
+  }
+
+  // =====================================================================
+  // approveViaEntityQueue — robust multi-step approval (KYC + Approval)
+  // =====================================================================
+  private async approveViaEntityQueue(
+    cifId: string,
+    options: VerificationOptions
+  ): Promise<{
+    pendingRecordExists: boolean;
+    recordSelected: boolean;
+    currentProcessStepOpened: boolean;
+    approveSelected: boolean;
+    saveClicked: boolean;
+    approvalSaved: boolean;
+    approvalConfirmed: boolean;
+    stepDetails: string[];
+  }> {
+    const page = this.page;
+    const config = this.config;
+    const lastDialogMessages = this.lastDialogMessages;
+    const CIF_NOZERO = cifId.replace(/^0+/, '');
+    const getLastDialog = () => (lastDialogMessages.length ? lastDialogMessages[lastDialogMessages.length - 1] : '');
+
+    const outcome = {
+      pendingRecordExists: false,
+      recordSelected: false,
+      currentProcessStepOpened: false,
+      approveSelected: false,
+      saveClicked: false,
+      approvalSaved: false,
+      approvalConfirmed: false,
+      stepDetails: [] as string[]
+    };
+
+    const ctx = page.context();
+    const allPages = (): Page[] => ctx.pages().filter((p) => !p.isClosed());
+    const allFrames = (): Frame[] => allPages().flatMap((p) => p.frames()).filter((f) => !f.isDetached());
+    const mainFrames = (): Frame[] => page.frames().filter((f) => !f.isDetached());
+
+    // ----- Queue helpers (main page only) -----
+    const findSelect = async (re: RegExp): Promise<Locator | null> => {
+      for (const f of page.frames()) {
+        let selects: Locator[] = [];
+        try { selects = await f.locator('select:visible').all(); } catch { continue; }
+        for (const s of selects) {
+          const opts = (await s.locator('option').allTextContents().catch(() => [])).map((o) => o.trim());
+          if (opts.some((o) => re.test(o))) return s;
+        }
+      }
+      return null;
+    };
+    const selectBy = async (re: RegExp, label: string): Promise<boolean> => {
+      const sel = await findSelect(re);
+      if (sel) await sel.selectOption({ label }, { timeout: 5000 }).catch(() => {});
+      return !!sel;
+    };
+    const isQueueFormFrame = async (f: Frame): Promise<boolean> => {
+      let sels: Locator[] = [];
+      try { sels = await f.locator('select:visible').all(); } catch { return false; }
+      for (const s of sels) {
+        const opts = (await s.locator('option').allTextContents().catch(() => [])).map((o) => o.trim());
+        if (opts.some((o) => /^Self$/i.test(o))) return true;
+      }
+      return false;
+    };
+    const clickToolbarBtn = async (value: string): Promise<boolean> => {
+      const re = new RegExp(`^\\s*${value}\\s*$`, 'i');
+      for (const f of page.frames()) {
+        const btns = await f.locator('input[type="submit"], input[type="button"], button').all().catch(() => []);
+        for (const btn of btns) {
+          if (!(await btn.isVisible().catch(() => false))) continue;
+          const label =
+            ((await btn.getAttribute('value').catch(() => '')) || (await btn.innerText().catch(() => '')) || '').trim();
+          if (re.test(label)) {
+            await btn.scrollIntoViewIfNeeded().catch(() => {});
+            await btn.click({ timeout: 5000 }).catch(() => {});
+            console.log(`[toolbar] clicked "${label}" in ${f.url().slice(-45)}`);
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    const recordRowFrame = async (): Promise<Frame | null> => {
+      for (const f of page.frames()) {
+        for (const id of [cifId, CIF_NOZERO]) {
+          const cell = f.locator(`a:has-text("${id}"), td:has-text("${id}")`).first();
+          if (await cell.isVisible().catch(() => false)) return f;
+        }
+      }
+      return null;
+    };
+    const fillEntityId = async (): Promise<boolean> => {
+      for (const f of page.frames()) {
+        if (!(await isQueueFormFrame(f))) continue;
+        const candidates = await f.locator('input[type="text"]:visible, input:not([type]):visible').all().catch(() => []);
+        let inp = f.locator('xpath=//*[normalize-space()="Entity ID"]/following::input[not(@type) or @type="text"][1]').first();
+        if (!(await inp.isVisible().catch(() => false)) && candidates.length) {
+          inp = candidates[candidates.length - 1];
+        }
+        if (await inp.isVisible().catch(() => false)) {
+          await inp.click({ timeout: 3000 }).catch(() => {});
+          await inp.fill('', { timeout: 3000 }).catch(() => {});
+          await inp.fill(cifId, { timeout: 5000 }).catch(() => {});
+          const v = await inp.inputValue().catch(() => '');
+          console.log(`[entityId] filled = "${v}"`);
+          return v.includes(cifId);
+        }
+      }
+      console.log('[entityId] WARNING - Entity ID field not found');
+      return false;
+    };
+    const selectFirstGroup = async (): Promise<boolean> => {
+      for (const f of page.frames()) {
+        if (!(await isQueueFormFrame(f))) continue;
+        for (const s of await f.locator('select').all().catch(() => [])) {
+          const opts = (await s.locator('option').allTextContents().catch(() => [])).map((o) => o.trim());
+          if (opts.some((o) => /\[\s*Group\s*\]/i.test(o))) {
+            const real = opts.find((o) => o && !/\[\s*Group\s*\]|select/i.test(o));
+            if (real) {
+              await s.selectOption({ label: real }, { timeout: 5000 }).catch(() => {});
+              console.log(`[group] selected "${real}"`);
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+    const runSearch = async (tray: string, withId: boolean, withAction = false): Promise<Frame | null> => {
+      await selectBy(new RegExp(`^${tray}$`, 'i'), tray);
+      await page.waitForTimeout(1000);
+      await selectBy(/^Customer$/i, 'Customer');
+      if (withAction) await selectBy(/Submitted For Approval/i, 'Submitted For Approval');
+      if (/Business Center Group/i.test(tray)) {
+        await selectFirstGroup();
+        await page.waitForTimeout(800);
+      }
+      if (withId) {
+        const filled = await fillEntityId();
+        console.log(`[search] Entity ID filled = ${filled}`);
+      }
+      let got = await clickToolbarBtn('Get');
+      if (!got) {
+        await page.waitForTimeout(800);
+        got = await clickToolbarBtn('Get');
+      }
+      console.log(`[search] ${tray} Get clicked = ${got}`);
+      await page.waitForTimeout(2500);
+      return recordRowFrame();
+    };
+
+    // ----- Approval-form helpers (search main page + popups) -----
+    const clickControl = async (p: Page, re: RegExp): Promise<string | null> => {
+      for (const f of p.frames()) {
+        const loc = f.locator('input[type="button"], input[type="submit"], button, a').filter({ hasText: re }).first();
+        if (await loc.isVisible().catch(() => false)) {
+          const v =
+            (await loc.getAttribute('value').catch(() => '')) || (await loc.innerText().catch(() => '')) || re.source;
+          await loc.scrollIntoViewIfNeeded().catch(() => {});
+          await loc.click({ timeout: 5000 }).catch(() => {});
+          return v.trim();
+        }
+      }
+      for (const f of p.frames()) {
+        const inputs = await f.locator('input[type="button"], input[type="submit"]').all().catch(() => []);
+        for (const inp of inputs) {
+          const v = (await inp.getAttribute('value').catch(() => '')) || '';
+          if (re.test(v) && (await inp.isVisible().catch(() => false))) {
+            await inp.scrollIntoViewIfNeeded().catch(() => {});
+            await inp.click({ timeout: 5000 }).catch(() => {});
+            return v.trim();
+          }
+        }
+      }
+      return null;
+    };
+    const clickAcrossPages = async (re: RegExp): Promise<string | null> => {
+      for (const p of allPages()) {
+        const r = await clickControl(p, re).catch(() => null);
+        if (r) return r;
+      }
+      return null;
+    };
+    const decisionSelect = async (label: RegExp): Promise<boolean> => {
+      for (const f of allFrames()) {
+        let sels: Locator[] = [];
+        try { sels = await f.locator('select:visible').all(); } catch { continue; }
+        for (const s of sels) {
+          for (const opt of await s.locator('option').all().catch(() => [])) {
+            const text = ((await opt.textContent().catch(() => '')) || '').trim();
+            const value = (await opt.getAttribute('value').catch(() => '')) || '';
+            if (label.test(text)) {
+              await s.selectOption(value ? { value } : { label: text }, { timeout: 5000 }).catch(() => {});
+              console.log(`[decision] selected "${text.slice(-20)}" value="${value}"`);
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+    const clickKyc = async (): Promise<string | null> => {
+      for (const f of allFrames()) {
+        const link = f
+          .locator('a:has-text("Process Time"), a:has-text("KYCDecision"), a:has-text("Approval")')
+          .first();
+        if (await link.isVisible().catch(() => false)) {
+          const t = ((await link.innerText().catch(() => '')) || '').trim();
+          await link.scrollIntoViewIfNeeded().catch(() => {});
+          await link.click({ timeout: 5000 }).catch(() => {});
+          console.log(`[process-step] process-step link "${t.slice(0, 30)}" clicked in ${f.url().slice(-45)}`);
+          return t;
+        }
+      }
+      return null;
+    };
+    const openProcessStepWindow = async (): Promise<Page | null> => {
+      for (const f of allFrames()) {
+        const tab = f
+          .locator('a:has-text("Current Process Step"), td:has-text("Current Process Step"), span:has-text("Current Process Step")')
+          .last();
+        if (await tab.isVisible().catch(() => false)) {
+          await this.captureEvidence('Before opening Current Process Step tab', undefined, page).catch(() => {});
+          await tab.scrollIntoViewIfNeeded().catch(() => {});
+          await tab.click({ timeout: 5000 }).catch(() => {});
+          outcome.currentProcessStepOpened = true;
+          await this.captureEvidence('After opening Current Process Step tab', undefined, page).catch(() => {});
+          console.log(`[process-step] Current Process Step tab clicked in ${f.url().slice(-45)}`);
+          break;
+        }
+      }
+      await page.waitForTimeout(1500).catch(() => {});
+      const winPromise = ctx.waitForEvent('page', { timeout: 8000 }).catch(() => null);
+      for (const f of allFrames()) {
+        const icon = f
+          .locator('a[title*="Window" i], img[title*="Window" i], a[title*="New" i], img[title*="New" i], [onclick*="window.open" i], [onclick*="NewWindow" i], [onclick*="newWindow" i]')
+          .first();
+        if (await icon.isVisible().catch(() => false)) {
+          await icon.scrollIntoViewIfNeeded().catch(() => {});
+          await icon.click({ timeout: 4000 }).catch(() => {});
+          break;
+        }
+      }
+      const win = await winPromise;
+      if (win && !win.isClosed()) await win.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(1500).catch(() => {});
+      return win;
+    };
+    const reselectAndOpenStepWindow = async (): Promise<Page | null> => {
+      if (page.isClosed()) return null;
+      let rf = await recordRowFrame();
+      for (let attempt = 0; attempt < 5 && !rf; attempt++) {
+        console.log(`[process-step] re-searching queue for next step (attempt ${attempt})...`);
+        rf = await runSearch('Self', true, true).catch(() => null);
+        if (rf) break;
+        if (/already approved/i.test(getLastDialog())) break;
+        await page.waitForTimeout(3000).catch(() => {});
+      }
+      if (!rf) {
+        outcome.stepDetails.push('Record not found on re-search; next step unavailable');
+        console.log('[process-step] record not found on re-search');
+        return null;
+      }
+      let cb = rf.locator('input[type="checkbox"][onclick*="AddSelectedRowToList"]').first();
+      if (!(await cb.isVisible().catch(() => false))) {
+        cb = rf.locator('tr', { hasText: CIF_NOZERO }).first().locator('input[type="checkbox"]').first();
+      }
+      if (await cb.isVisible().catch(() => false)) {
+        await cb.scrollIntoViewIfNeeded().catch(() => {});
+        await cb.click({ timeout: 3000 }).catch(() => {});
+      }
+      await page.waitForTimeout(2500).catch(() => {});
+      return openProcessStepWindow();
+    };
+    const closeWindowByButton = async (win: Page | null, label: string): Promise<void> => {
+      if (!win || win === page || win.isClosed()) return;
+      win.on('dialog', async (d) => { await d.accept().catch(() => {}); });
+      for (const f of win.frames()) {
+        if (win.isClosed()) break;
+        const clicked = await f
+          .evaluate(() => {
+            const norm = (s: string | null) => (s || '').replace(/\s+/g, ' ').trim();
+            const controls = Array.from(
+              document.querySelectorAll('input[type="button"], input[type="submit"], input[type="image"], button, a')
+            ) as HTMLElement[];
+            const matches = (e: HTMLElement) => {
+              const cand: (string | null)[] = [
+                (e as HTMLInputElement).value,
+                e.textContent,
+                e.getAttribute('title'),
+                e.getAttribute('alt')
+              ];
+              const img = e.querySelector('img');
+              if (img) cand.push(img.getAttribute('alt'), img.getAttribute('title'));
+              return cand.some((c) => /^close$/i.test(norm(c)));
+            };
+            const target = controls.find(matches);
+            if (target) { target.click(); return true; }
+            return false;
+          })
+          .catch(() => false);
+        if (clicked) break;
+      }
+      await page.waitForTimeout(400).catch(() => {});
+      if (!win.isClosed()) await win.close().catch(() => {});
+      console.log(`[process-step] ${label} closed (${win.isClosed()}).`);
+    };
+    const viewAuditTrailDuringApproval = async (popup: Page | null, step: number): Promise<void> => {
+      if (!popup || popup.isClosed()) return;
+      const beforeAudit = new Set(ctx.pages());
+      const auditP = ctx.waitForEvent('page', { timeout: 6000 }).catch(() => null);
+      let auditLinkClicked = false;
+      const auditSearchPages = [
+        ...(popup && !popup.isClosed() ? [popup] : []),
+        ...ctx.pages().filter((pp) => !pp.isClosed() && pp !== popup && pp !== page)
+      ];
+      for (const p of auditSearchPages) {
+        for (const f of p.frames()) {
+          const link = f.getByText(/View\s*Audit\s*Trail/i).first();
+          if (await link.isVisible().catch(() => false)) {
+            await link.scrollIntoViewIfNeeded().catch(() => {});
+            await link.click({ timeout: 4000 }).catch(() => {});
+            auditLinkClicked = true;
+            console.log(`[audit] clicked "View Audit Trail" on step ${step}`);
+            break;
+          }
+        }
+        if (auditLinkClicked) break;
+      }
+      if (!auditLinkClicked) return;
+      await page.waitForTimeout(2500).catch(() => {});
+      await auditP;
+      const isAuditPage = (p: Page) => /AuditTrail/i.test(p.url()) || p.frames().some((ff) => /AuditTrail/i.test(ff.url()));
+      let audit: Page | null = null;
+      for (let i = 0; i < 10 && !audit; i++) {
+        audit = ctx.pages().filter((p) => !p.isClosed() && !beforeAudit.has(p)).find(isAuditPage) || null;
+        if (!audit) await page.waitForTimeout(800).catch(() => {});
+      }
+      if (!audit || audit.isClosed()) return;
+      const ap = audit;
+      ap.on('dialog', async (d) => { await d.accept().catch(() => {}); });
+      await ap.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {});
+      await ap.waitForTimeout(1500).catch(() => {});
+      for (const re of [/^Submit$/i, /^Go$/i, /^Search$/i, /^View$/i]) {
+        let done = false;
+        for (const f of ap.frames()) {
+          for (const b of await f.locator('input[type="button"], input[type="submit"], button').all().catch(() => [])) {
+            const v = ((await b.getAttribute('value').catch(() => '')) || (await b.innerText().catch(() => '')) || '').trim();
+            if (!re.test(v)) continue;
+            await b.scrollIntoViewIfNeeded().catch(() => {});
+            if (!(await b.isVisible().catch(() => false))) continue;
+            await b.click({ timeout: 4000 }).catch(() => {});
+            done = true;
+            break;
+          }
+          if (done) break;
+        }
+        if (done) break;
+      }
+      await ap.waitForTimeout(1000).catch(() => {});
+      console.log('[audit] Approval history viewed via View Audit Trail');
+      if (!ap.isClosed()) await ap.close().catch(() => {});
+    };
+
+    // ----- Locate the pending record -----
+    console.log(`[approve] Locating pending CIF ${cifId} in Entity Queue...`);
+    let recFrame: Frame | null = null;
+    for (let attempt = 0; attempt < 4 && !recFrame; attempt++) {
+      if (page.isClosed()) break;
+      recFrame = await recordRowFrame();
+      if (!recFrame) recFrame = await runSearch('Self', true, true).catch(() => null);
+      if (!recFrame && /already approved/i.test(getLastDialog())) {
+        outcome.stepDetails.push('Record already approved (dialog)');
+        console.log("[approve] 'already approved' detected — stopping search retries.");
+        break;
+      }
+      if (!recFrame) await page.waitForTimeout(1500).catch(() => {});
+    }
+    outcome.pendingRecordExists = !!recFrame;
+    if (!recFrame) {
+      console.log(`⚠ Pending CIF ${cifId} not found in Entity Queue (last dialog: "${getLastDialog()}").`);
+      return outcome;
+    }
+    console.log(`✓ Pending record ${cifId} located in frame "${recFrame.name()}"`);
+
+    // ----- Select the record row -----
+    const recRow = recFrame.locator('tr', { hasText: CIF_NOZERO }).first();
+    let rowCheckbox = recFrame.locator('input[type="checkbox"][onclick*="AddSelectedRowToList"]').first();
+    if (!(await rowCheckbox.isVisible().catch(() => false))) {
+      rowCheckbox = recRow.locator('input[type="checkbox"]:not([name="Select All"])').first();
+    }
+    if (!(await rowCheckbox.isVisible().catch(() => false))) {
+      rowCheckbox = recFrame.locator('input[type="checkbox"]').last();
+    }
+    if (await rowCheckbox.isVisible().catch(() => false)) {
+      await rowCheckbox.scrollIntoViewIfNeeded().catch(() => {});
+      await this.captureEvidence('Before selecting Entity Queue record checkbox', undefined, page).catch(() => {});
+      await rowCheckbox.click({ timeout: 3000 }).catch(() => {});
+      if (!(await rowCheckbox.isChecked().catch(() => false))) await rowCheckbox.check({ timeout: 3000 }).catch(() => {});
+      outcome.recordSelected = true;
+      await this.captureEvidence('After selecting Entity Queue record checkbox', undefined, page).catch(() => {});
+      console.log('✓ Entity Queue record checkbox selected');
+    } else {
+      console.log('⚠ Could not find record checkbox');
+    }
+
+    // Wait for the detail pane to appear; if it doesn't, click the first cell of the record row.
+    const paneRe = /Current Process Step|Entity Information Summary/i;
+    const paneVisible = async (): Promise<boolean> => {
+      for (const f of allFrames()) {
+        if (await f.getByText(paneRe).first().isVisible().catch(() => false)) return true;
+      }
+      return false;
+    };
+    let paneUp = false;
+    for (let i = 0; i < 6 && !paneUp; i++) {
+      await page.waitForTimeout(1000);
+      paneUp = await paneVisible();
+    }
+    if (!paneUp) {
+      const firstCell = recRow.locator('td').first();
+      if (await firstCell.isVisible().catch(() => false)) {
+        await firstCell.click({ timeout: 4000 }).catch(() => {});
+        console.log('[process-step] detail pane not up after checkbox; clicked row first cell');
+        await page.waitForTimeout(2000);
+      }
+    }
+    console.log(`[process-step] detail pane visible = ${paneUp || (await paneVisible())}`);
+
+    // Open the Current Process Step tab in the detail pane before launching the step window.
+    let cpsOpened = false;
+    for (const f of allFrames()) {
+      const tab = f
+        .locator('a:has-text("Current Process Step"), td:has-text("Current Process Step"), span:has-text("Current Process Step")')
+        .last();
+      if (await tab.isVisible().catch(() => false)) {
+        await this.captureEvidence('Before opening Current Process Step tab', undefined, page).catch(() => {});
+        await tab.scrollIntoViewIfNeeded().catch(() => {});
+        await tab.click({ timeout: 5000 }).catch(() => {});
+        outcome.currentProcessStepOpened = true;
+        await this.captureEvidence('After opening Current Process Step tab', undefined, page).catch(() => {});
+        cpsOpened = true;
+        console.log(`[process-step] Current Process Step tab clicked in ${f.url().slice(-45)}`);
+        break;
+      }
+    }
+    await page.waitForTimeout(2500).catch(() => {});
+
+    // ----- Multi-step approve loop -----
+    const saveRegexes = [/Save\s*KYCForm/i, /Save\s*\w*\s*Form/i, /^Authorize$/i, /^Submit$/i, /^Save\b/i];
+    const savedButtons: string[] = [];
+    for (let step = 0; step < 4; step++) {
+      if (page.isClosed()) break;
+      const popup = step === 0 ? await openProcessStepWindow() : await reselectAndOpenStepWindow();
+
+      if (!popup) {
+        outcome.stepDetails.push(`Step ${step + 1}: process-step window not opened`);
+        console.log(`⚠ Step ${step + 1}: process-step window not opened`);
+        break;
+      }
+      await popup.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(config.timeouts.medium);
+
+      await this.captureEvidence(`Step ${step + 1}: Before selecting approval decision`, undefined, popup).catch(() => {});
+
+      let stepSelected = false;
+      let processStepName = '';
+      for (let attempt = 0; attempt < 6 && !stepSelected; attempt++) {
+        const clickedName = await clickKyc();
+        if (clickedName) processStepName = clickedName;
+        await page.waitForTimeout(1500).catch(() => {});
+        stepSelected = await decisionSelect(/Approve|Authorize|Authorise/i);
+        if (!stepSelected) await page.waitForTimeout(1000).catch(() => {});
+      }
+      if (!stepSelected) {
+        outcome.stepDetails.push(`Step ${step + 1}: approval decision not found`);
+        console.log(`⚠ Step ${step + 1}: Approve/Authorize/Authorise option not found`);
+        await closeWindowByButton(popup, `step ${step + 1} no decision`);
+        break;
+      }
+      outcome.approveSelected = true;
+      outcome.stepDetails.push(
+        `Step ${step + 1}: selected Approve/Authorize${processStepName ? ` (${processStepName})` : ''}`
+      );
+      await this.captureEvidence(`Step ${step + 1}: After selecting approval decision`, undefined, popup).catch(() => {});
+      console.log(`✓ Step ${step + 1}: selected approval decision${processStepName ? ` (${processStepName})` : ''}`);
+
+      await viewAuditTrailDuringApproval(popup, step);
+
+      const beforeSaveDialogCount = lastDialogMessages.length;
+      let stepSaved: string | null = null;
+      for (const re of saveRegexes) {
+        stepSaved = await clickAcrossPages(re);
+        if (stepSaved) break;
+      }
+      if (!stepSaved) {
+        outcome.stepDetails.push(`Step ${step + 1}: save button not found`);
+        console.log(`⚠ Step ${step + 1}: Save/Submit/Authorize button not found`);
+        await closeWindowByButton(popup, `step ${step + 1} no save`);
+        break;
+      }
+      outcome.saveClicked = true;
+      savedButtons.push(stepSaved);
+      outcome.stepDetails.push(`Step ${step + 1}: clicked "${stepSaved}"`);
+      await this.captureEvidence(`Step ${step + 1}: After clicking save button "${stepSaved}"`, undefined, popup).catch(() => {});
+      console.log(`✓ Step ${step + 1}: clicked "${stepSaved}"`);
+
+      await page.waitForTimeout(config.timeouts.medium).catch(() => {});
+      for (let i = beforeSaveDialogCount; i < lastDialogMessages.length; i++) {
+        const msg = lastDialogMessages[i].toLowerCase();
+        if (
+          msg.includes('saved successfully') ||
+          msg.includes('approved') ||
+          msg.includes('record saved') ||
+          (msg.includes('saved') && msg.includes('success'))
+        ) {
+          outcome.approvalConfirmed = true;
+          outcome.stepDetails.push(`Step ${step + 1}: confirmation dialog: "${lastDialogMessages[i]}"`);
+          console.log(`✓ Step ${step + 1} confirmation: "${lastDialogMessages[i]}"`);
+          break;
+        }
+      }
+
+      await closeWindowByButton(popup, `approval step ${step + 1}`);
+
+      // A non-KYC save is treated as the final approval step. KYCForm saves are
+      // intermediate, so we keep iterating.
+      if (!/KYCForm/i.test(stepSaved)) {
+        outcome.approvalSaved = true;
+        console.log(`✓ Final approval step saved via "${stepSaved}"`);
+        break;
+      }
+      console.log(`✓ KYC step saved via "${stepSaved}" — continuing to next approval step`);
+      await page.waitForTimeout(2000).catch(() => {});
+    }
+
+    // Close leftover workflow popups
+    for (const p of allPages()) {
+      if (p !== page && !p.isClosed()) await p.close({ runBeforeUnload: false }).catch(() => {});
+    }
+
+    return outcome;
   }
 }

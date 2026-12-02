@@ -814,9 +814,11 @@ export class CrmBasePage {
     label: string; config: AppConfig; directFieldName?: string; parentPopup?: Page;
     fallback?: { code: string; display: string; resolved?: boolean };
     categoryValue?: string;
+    categoryValueOnly?: boolean;
+    codeValueOnly?: boolean;
   }): Promise<boolean> {
     this._lovSubmitScreenshots.clear();
-    const { parentPage, target, buttonName, label, config, directFieldName, parentPopup, categoryValue } = opts;
+    const { parentPage, target, buttonName, label, config, directFieldName, parentPopup, categoryValue, categoryValueOnly, codeValueOnly } = opts;
     let searchValue = String(opts.searchValue || '').replace(/\*/g, '').trim();
     if (opts.fallback) {
       opts.fallback.code = String(opts.fallback.code || '').replace(/\*/g, '').trim();
@@ -907,7 +909,7 @@ export class CrmBasePage {
     // Only list all values when no search term is provided; otherwise go straight to a typed search.
     let selected = false;
     let cd: { code: string; display: string } | null = null;
-    const hint: 'code' | 'category' | undefined = opts.categoryValueOnly ? 'category' : (opts.codeValueOnly ? 'code' : undefined);
+    const hint: 'code' | 'category' | undefined = categoryValueOnly ? 'category' : (codeValueOnly ? 'code' : undefined);
     if (!searchValue && lovPopup.url().includes('LookupforCategory')) {
       console.log(`  Listing all ${label} LOV values (empty search)...`);
       await this.lovClearSearchInputs(lovPopup);
@@ -3693,7 +3695,7 @@ export class CrmBasePage {
     }
 
     if (sectionName === 'otherBankData' && (rec.bankName || rec.branchName)) {
-      await this.fillOtherBankRecord(formFrame, rec, meta, endToEnd).catch(() => {});
+      await this.fillOtherBankRecord(formFrame, rec, meta).catch(() => {});
     } else if (sectionName === 'creditCardData') {
       await this.fillCreditCardRecord(formFrame, rec, meta).catch(() => {});
     } else {

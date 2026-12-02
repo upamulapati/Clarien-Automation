@@ -421,12 +421,37 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
   return results;
 }
 
+function findDataRowInstances(node, instances, available) {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (item && typeof item === 'object') {
+        findDataRowInstances(item, instances, available);
+      }
+    }
+  } else if (node && typeof node === 'object') {
+    if (node._meta && node._meta.dataRowId != null) {
+      const inst = String(node._meta.dataRowId).trim();
+      if (instances.includes(inst)) available.add(inst);
+    }
+    if (node.instance != null) {
+      const inst = String(node.instance).trim();
+      if (instances.includes(inst)) available.add(inst);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === '_meta') continue;
+      findDataRowInstances(node[key], instances, available);
+    }
+  }
+}
+
 function filterStepDataByInstances(stepDataPath, instances) {
   if (!stepDataPath || !fs.existsSync(stepDataPath)) return { stepDataPath, availableInstances: instances };
   try {
     const content = JSON.parse(fs.readFileSync(stepDataPath, 'utf8'));
-    const keys = Object.keys(content);
     const available = new Set();
+    findDataRowInstances(content, instances, available);
+
+    const keys = Object.keys(content);
     for (const key of keys) {
       const arr = content[key];
       if (Array.isArray(arr)) {
