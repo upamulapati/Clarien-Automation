@@ -5399,47 +5399,96 @@ export class CrmRetailEndToEndPage extends CrmEndToEndPage {
    * Keep the action-button frame's wizardHashKey in sync with the active formDispFrame.
    * After intermediate saves the formDispFrame URL hash is refreshed; the buttonFrm
    * may still use the old hash, causing "URL is tampered" when selectProcess() is called.
+   * The hidden wizardHashKey input is treated as the authoritative token, falling back
+   * to the URL only when it is not present.
    */
   private async syncButtonFrmWizardHash(): Promise<void> {
     try {
       const page = this.workingPage;
       if (!page || page.isClosed()) return;
-      let fd: any = null;
-      for (const f of page.frames()) {
-        const u = String(f.url?.() || '');
-        if (/AccountMod_det|MainAccountDetForm|DemographicMod_det|PsychographicMod_det|RetailTF_det|CIFMod_det/i.test(u)) {
-          fd = f; break;
-        }
-      }
+
+      const formUrlPattern = /AccountMod_det|MainAccountDetForm|DemographicMod_det|PsychographicMod_det|RetailTF_det|MainTFDetForm|CIFMod_det/i;
+      const fd = await this.findActiveFormDispFrame(page, formUrlPattern);
       if (!fd) return;
-      const fdUrl = fd.url();
-      const fdHash = (fdUrl.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1];
-      if (!fdHash) return;
+
+      const getHash = async (frame: any): Promise<string> => {
+        const url = frame.url() || '';
+        const urlHash = (url.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1] || '';
+        const hiddenHash = await frame.evaluate((urlValue: string) => {
+          const inputs = Array.from(document.querySelectorAll('input'));
+          const hidden = inputs.find(i =>
+            i.type === 'hidden' && i.name && /wizardHashKey|hashKey|wizHash/i.test(i.name)
+          ) as HTMLInputElement | undefined;
+          const hash = hidden?.value?.trim() || (window as any).wizardHashKey || (window as any).hashKey || (window as any).WIZARD_HASH_KEY || '';
+          if (!hash && urlValue) {
+            const anyInput = inputs.find(i => i.value === urlValue) as HTMLInputElement | undefined;
+            return anyInput?.value || '';
+          }
+          return hash;
+        }, urlHash).catch(() => '');
+        return hiddenHash || urlHash;
+      };
+
+      const fdHash = await getHash(fd);
+      if (!fdHash) {
+        console.log('  ℹ No wizardHashKey found on active formDispFrame; skipping buttonFrm sync');
+        return;
+      }
+
       let bf: any = null;
       for (const f of page.frames()) {
-        const u = String(f.url?.() || '').toLowerCase();
-        if (f.name() === 'buttonFrm' || u.includes('cifshowbuttons') || u.includes('srmbuttons') || u.includes('showbuttons') || u.includes('button')) {
-          bf = f; break;
-        }
+        try {
+          if (f.isDetached()) continue;
+          const n = String(f.name?.() || '');
+          const u = String(f.url?.() || '').toLowerCase();
+          if (n === 'buttonFrm' || u.includes('cifshowbuttons') || u.includes('srmbuttons') || u.includes('showbuttons')) {
+            bf = f; break;
+          }
+        } catch (_) {}
       }
       if (!bf) return;
-      const bfUrl = bf.url();
-      const bfHash = (bfUrl.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1];
-      if (bfHash && bfHash.toLowerCase() === fdHash.toLowerCase()) {
+
+      const bfHash = await getHash(bf);
+      if (bfHash.toLowerCase() === fdHash.toLowerCase()) {
         console.log('  ℹ buttonFrm wizardHashKey already in sync with formDispFrame');
         return;
       }
-      let newUrl = bfUrl;
-      if (bfHash) {
-        newUrl = bfUrl.replace(new RegExp('([?&])wizardHashKey=' + bfHash, 'i'), '$1wizardHashKey=' + fdHash);
-      } else {
-        const sep = bfUrl.includes('?') ? '&' : '?';
-        newUrl = bfUrl + sep + 'wizardHashKey=' + fdHash;
+
+      const setHash = async (frame: any, oldHash: string, newHash: string, includeGlobals: boolean) => {
+        await frame.evaluate((args: { oldHash: string; newHash: string; includeGlobals: boolean }) => {
+          if (args.includeGlobals) {
+            (window as any).wizardHashKey = args.newHash;
+            (window as any).hashKey = args.newHash;
+            (window as any).WIZARD_HASH_KEY = args.newHash;
+          }
+          const inputs = Array.from(document.querySelectorAll('input'));
+          for (const inp of inputs) {
+            if (inp.name && /wizardHashKey|hashKey|wizHash/i.test(inp.name)) {
+              inp.value = args.newHash;
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+            } else if (args.oldHash && inp.value === args.oldHash) {
+              inp.value = args.newHash;
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+        }, { oldHash, newHash, includeGlobals }).catch(() => {});
+      };
+
+      console.log(`  ↻ Syncing buttonFrm wizardHashKey (was ${bfHash || 'none'}, now ${fdHash})`);
+      await setHash(bf, bfHash, fdHash, true);
+
+      const bfUrl = bf.url();
+      const bfUrlHash = (bfUrl.match(/[?&]wizardHashKey=([a-f0-9]+)/i) || [])[1] || '';
+      if (bfUrlHash && bfUrlHash.toLowerCase() !== fdHash.toLowerCase()) {
+        const newUrl = bfUrl.replace(new RegExp('([?&])wizardHashKey=' + bfUrlHash, 'i'), '$1wizardHashKey=' + fdHash);
+        console.log('  ↻ Reloading buttonFrm with current wizardHashKey');
+        await bf.goto(newUrl, { timeout: 15000, waitUntil: 'domcontentloaded' }).catch((e: any) => {
+          console.log('  ⚠ buttonFrm reload failed: ' + String(e.message || e).substring(0, 100));
+        });
+        await page.waitForTimeout(this.timeouts.short3).catch(() => {});
+        await setHash(bf, bfUrlHash, fdHash, true);
       }
-      console.log(`  ↻ Reloading buttonFrm with current wizardHashKey (was ${bfHash || 'none'}, now ${fdHash})`);
-      await bf.goto(newUrl, { timeout: 15000, waitUntil: 'domcontentloaded' }).catch((e: any) => {
-        console.log('  ⚠ buttonFrm reload failed: ' + String(e.message || e).substring(0, 100));
-      });
+
       await page.waitForTimeout(this.timeouts.short3).catch(() => {});
     } catch (e: any) {
       console.log('  ⚠ syncButtonFrmWizardHash error: ' + String(e.message || e).substring(0, 100));

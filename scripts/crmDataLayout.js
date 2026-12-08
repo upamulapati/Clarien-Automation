@@ -208,8 +208,8 @@ const SECTION_RANGES = {
   retail: [
     { name: 'customerData', start: 1, end: 90 },
     { name: 'contactData', start: 113, end: 137, extras: [226] },
-    { name: 'documents', start: 138, end: 153, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
-    { name: 'currencies', start: 154, end: 159, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
+    { name: 'documents', start: 138, end: 152, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
+    { name: 'currencies', start: 153, end: 158, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
     { name: 'taxCertificationData', start: 160, end: 162 },
     { name: 'demographicData', start: 163, end: 181 },
     { name: 'qualificationData', start: 182, end: 188, isArray: true, arrayKey: 'qualification' },
@@ -231,8 +231,8 @@ const SECTION_RANGES = {
   corporate: [
     { name: 'corporateData', start: 1, end: 112, extras: [215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 229] },
     { name: 'contactData', start: 113, end: 137, extras: [226] },
-    { name: 'documents', start: 138, end: 153, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
-    { name: 'currencies', start: 154, end: 159, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
+    { name: 'documents', start: 138, end: 152, extras: [227, 228], isArray: true, arrayKey: 'uniqueId', fallback: 'validDocData' },
+    { name: 'currencies', start: 153, end: 158, isArray: true, arrayKey: 'ccy', fallback: 'validCcyData' },
     { name: 'taxCertificationData', start: 160, end: 162 },
     { name: 'demographicData', start: 163, end: 181 },
     { name: 'qualificationData', start: 182, end: 188, isArray: true, arrayKey: 'qualification' },
