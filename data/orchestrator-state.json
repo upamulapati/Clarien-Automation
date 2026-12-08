@@ -1,12 +1,18 @@
 {
   "flows": {
-    "transferMaintenance": {
+    "retailloan": {
       "activeInstances": [
-        "1",
-        "15"
+        "4",
+        "5"
       ],
-      "successfulInstances": [],
-      "instanceOutputs": {}
+      "successfulInstances": [
+        "4",
+        "5"
+      ],
+      "instanceOutputs": {
+        "4": "3200000076",
+        "5": "3200000075"
+      }
     }
   }
 }

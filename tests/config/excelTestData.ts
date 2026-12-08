@@ -211,6 +211,20 @@ function loadHpordmFromExcel(): any[] | null {
   }
 }
 
+function loadRetailLoansFromExcel(): any[] | null {
+  try {
+    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
+    if (!fs.existsSync(excelPath)) return null;
+    const wb = xlsx.readFile(excelPath);
+    const ws = wb.Sheets['retail_loans'];
+    if (!ws) return null;
+    const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
+    return rows.filter((r) => r.enabled == null || String(r.enabled).toUpperCase() !== 'N');
+  } catch {
+    return null;
+  }
+}
+
 function loadSection(
   envVar: string | undefined,
   fallback: any,
@@ -353,6 +367,7 @@ function loadTransferFromExcel(): any[] | null {
 }
 
 const currentExcel = loadCurrentFromExcel();
+const retailLoansExcel = loadRetailLoansFromExcel();
 const standingInstructionExcel = loadStandingInstructionsFromExcel();
 const inventoryMaintenanceExcel = loadInventoryMaintenanceFromExcel();
 const transferExcel = loadTransferFromExcel();
@@ -449,7 +464,7 @@ export const TRANSFER_DATA = (() => {
 export const DEFAULT_CUSTOMER = COMMON_DATA.defaultCustomer as any;
 
 // Retail loan data.
-export const RETAIL_LOAN_DATA = loadSection(process.env.STEP_DATA, [], 'retailLoansData', {
+export const RETAIL_LOAN_DATA = loadSection(process.env.STEP_DATA, retailLoansExcel ?? [], 'retailLoansData', {
   flowName: 'retailloan',
   menuOption: 'HOAACLA',
   function: 'Open',

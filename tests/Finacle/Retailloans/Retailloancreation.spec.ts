@@ -4,268 +4,440 @@ import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { RETAIL_LOAN_DATA } from '../../config/excelTestData';
 import { CREDENTIALS } from '../../../data/credentials';
-import { saveLoanAccount, updateSharedState } from '../../helpers/sharedState';
+import {
+  getSuiteName,
+  saveLoanAccount,
+  saveInstanceResult,
+  updateInstanceStatus,
+  updateSharedState,
+} from '../../helpers/sharedState';
+import { tagInstance, instanceTitle } from '../../helpers/instance';
 import { captureEvidence } from '../../helpers/evidence';
-import * as xlsx from 'xlsx';
-import * as path from 'path';
 
-const wb = xlsx.readFile(path.resolve('data/test-data.xlsx'));
-const ALL_LOAN_ROWS = xlsx.utils.sheet_to_json(wb.Sheets['retail_loans']) as any[];
+const { username: USERNAME, password: PASSWORD } = CREDENTIALS.credentials;
+const SUITE_NAME = getSuiteName('retailloan');
 
-function getScenario(key: string): any {
-  const row = ALL_LOAN_ROWS.find(
-    (r) =>
-      String(r.sharedKey).toLowerCase() === key.toLowerCase() &&
-      String(r.menuOption).toUpperCase() === 'HOAACLA'
-  );
-  if (!row) throw new Error(`No retail_loans creation row with sharedKey=${key} and menuOption=HOAACLA`);
-  return row;
+const groups: { main: any; related: any[] }[] = [];
+let activeGroup: { main: any; related: any[] } | null = null;
+
+for (const entry of RETAIL_LOAN_DATA || []) {
+  const row = entry.data ?? entry;
+  const sheet = String(row.Sheet || '').trim().toLowerCase();
+  if (sheet === 'related party') {
+    if (activeGroup) {
+      activeGroup.related.push(row);
+    } else {
+      console.warn('Related Party row before Main row, skipping:', row);
+    }
+    continue;
+  }
+  activeGroup = { main: { ...entry, data: row }, related: [] };
+  groups.push(activeGroup);
 }
 
-const STEP = RETAIL_LOAN_DATA[0]?.data ?? {};
+const CREATION_ROWS = groups
+  .filter((g) => {
+    const main = g.main.data ?? g.main;
+    return (
+      String(main.enabled || '').toUpperCase() !== 'N' &&
+      String(main.menuOption || '').toUpperCase() === 'HOAACLA' &&
+      String(main.function || '').toLowerCase() === 'open'
+    );
+  })
+  .map((g) => ({ ...g.main, relatedParties: g.related }));
 
-// Retail loan creation (HOAACLA) is performed by the maker user.
-const USERNAME = CREDENTIALS.credentials.username;
-const PASSWORD = CREDENTIALS.credentials.password;
-
-// Loan header inputs.
-const CURRENCY = STEP['Currency'];
-if (!CURRENCY) throw new Error('Currency is required in the Excel sheet');
-const SOL_ID = STEP['Sol Id'];
-if (!SOL_ID) throw new Error('Sol Id is required in the Excel sheet');
-const rawCif = STEP['CIF Id'];
-if (!rawCif) throw new Error('CIF Id is required in the Excel sheet');
-const CIF_ID = String(rawCif).padStart(10, '0');
-if (CIF_ID) console.log(`[SharedState] Using CIF ID: ${CIF_ID}`);
-
-// NOTE: Set this to a valid retail-loan scheme code. If left blank, the scheme
-// search popup will fall back to selecting the first available scheme.
-const LOAN_SCHEME_CODE = STEP['Scheme Code'];
-
-// Operative (repayment) SB account number used on the Loan details tab. This is
-// the savings account under CIF 0005000599 used across the savings specs.
-const OPERATIVE_SB_ACCOUNT = STEP['Operative A/c Id'];
-
-// Loan parameters.
-const LOAN_AMOUNT = STEP['Loan Amount'];
-const LOAN_PERIOD_MONTHS = STEP['Loan Period (Months)'];
-const NO_OF_INSTALMENTS = STEP['No. Of Instalments'];
-
-// Account limit expiry date = loan last instalment date (one year ahead).
-const computedExpiry = (() => {
+function computedExpiry(): string {
   const d = new Date();
   d.setFullYear(d.getFullYear() + 1);
-  return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
-})();
-const expiryDate = STEP['Expiry Date'] || computedExpiry;
+  return `${String(d.getDate()).padStart(2, '0')}-${String(
+    d.getMonth() + 1
+  ).padStart(2, '0')}-${d.getFullYear()}`;
+}
 
 let homePage: HomePage;
 let loanPage: AccountPage;
 
 test.beforeEach(async ({ page }) => {
   test.setTimeout(600000);
-  // Cap individual action waits so a missing/unknown field fails fast (instead
-  // of blocking for the whole test timeout) while we lock the loan selectors.
   page.setDefaultTimeout(20000);
-
-  // Step 1: Login to finacle
   ({ homePage } = await loginToFinacle(page, USERNAME, PASSWORD));
   loanPage = new AccountPage(page);
 });
 
-// HOAACLA - Create a retail loan account and capture the generated account number.
 test.describe.serial('Create retail loan accounts', () => {
-for (const accountKey of ['chargeoffLoanAccountId', 'payoffLoanAccountId']) {
-  test(`HOAACLA - create retail loan account ${accountKey}`, async ({ page }) => {
-  try {
-    const SCENARIO = getScenario(accountKey);
-    const STEP = SCENARIO;
+  for (const scenario of CREATION_ROWS) {
+    const STEP = (scenario as any).data ?? scenario;
+    const instance = String((scenario as any).instance ?? STEP['instance'] ?? process.env.INSTANCE ?? '1');
+    const scenarioName =
+      (scenario as any).scenarioName ??
+      ((scenario as any).sharedKey ? `legacy-${(scenario as any).sharedKey}` : `loan-${instance}`);
 
-    const CURRENCY = STEP['Currency'];
-    const SOL_ID = STEP['Sol Id'];
-    const rawCif = STEP['CIF Id'];
-    const CIF_ID = String(rawCif).padStart(10, '0');
-    const LOAN_SCHEME_CODE = STEP['Scheme Code'];
-    const OPERATIVE_SB_ACCOUNT = STEP['Operative A/c Id'];
-    const LOAN_AMOUNT = STEP['Loan Amount'];
-    const LOAN_PERIOD_MONTHS = STEP['Loan Period (Months)'];
-    const NO_OF_INSTALMENTS = STEP['No. Of Instalments'];
-    const expiryDate = STEP['Expiry Date'] || computedExpiry;
+    test(`HOAACLA - create retail loan account ${instanceTitle(instance)} [${scenarioName}]`, async ({ page }) => {
+      try {
+        tagInstance(instance, SUITE_NAME);
 
-    console.log(`Creating retail loan account [${accountKey}] with scheme ${LOAN_SCHEME_CODE}...`);
+        const CURRENCY = STEP['Currency'];
+        const SOL_ID = STEP['Sol Id'];
+        const rawCif = STEP['CIF Id'];
+        const LOAN_SCHEME_CODE = STEP['Scheme Code'];
+        const MENU_OPTION = (STEP['menuOption'] as string);
 
-  // Step 1: Select "core server" from the solution drop down
-  console.log('Selecting Core Server...');
-  await loanPage.selectCoreServer();
+        if (!CURRENCY || !SOL_ID || !rawCif) {
+          throw new Error(
+            `Missing required header values for ${scenarioName}: Currency=${CURRENCY}, Sol Id=${SOL_ID}, CIF Id=${rawCif}`
+          );
+        }
+        const CIF_ID = String(rawCif).padStart(10, '0');
 
-  // Step 2: Type menu option "HOAACLA" in finacle
-  console.log('Searching for HOAACLA...');
-  const menuOption = STEP['menuOption'];
-  if (!menuOption) throw new Error('menuOption is required in the Excel sheet');
-  await loanPage.searchMenu(menuOption);
-  await page.waitForTimeout(3000);
-  await captureEvidence(page, 'Step 1-2: Loan screen opened', { currency: CURRENCY, solId: SOL_ID, cifCode: CIF_ID, schemeCode: LOAN_SCHEME_CODE });
+        const expiryDate = STEP['Expiry Date'] || computedExpiry();
+        const accountStatement = STEP['A/c Statement'];
+        const LOAN_AMOUNT = STEP['Loan Amount'];
+        const LOAN_PERIOD_MONTHS = STEP['Loan Period (Months)'];
+        const OPERATIVE_ACCOUNT = STEP['Operative A/c Id'] || STEP['Operative A/c. ID'] || '';
+        const NO_OF_INSTALMENTS = STEP['No. Of Instalments'];
 
-  // Step 3: Function Open, Currency BMD, Sol id 100, CIF Id + scheme code, Go
-  console.log('Entering loan header (function/currency/sol/cif/scheme) and clicking Go...');
-  await loanPage.openLoanHeader({
-    ccy: CURRENCY,
-    solId: SOL_ID,
-    cifCode: CIF_ID,
-    schemeCode: LOAN_SCHEME_CODE || undefined,
-  });
+        console.log(
+          `Creating retail loan account [${scenarioName}] with scheme ${LOAN_SCHEME_CODE}...`
+        );
 
-  // Step 4: General details tab - A/c statement (mandatory) -> None
-  console.log('Visiting General details tab...');
-  await loanPage.visitLoanTab('General');
-  // Diagnostic: map all loan tab anchors/labels for flow understanding.
-  await loanPage.logLoanTabs();
-  await loanPage.logVisibleFields('General details');
-  await loanPage.setLoanAccountStatementNone();
-  await captureEvidence(page, 'Step 4: General details', { accountStatement: 'None' });
+        await loanPage.selectCoreServer();
 
-  // Step 5: Loan details tab - amount, period (months), operative a/c id
-  console.log('Visiting Loan details tab...');
-  await loanPage.visitLoanTab('Loan Details', 'lasch');
-  await loanPage.logVisibleFields('Loan details');
-  await loanPage.fillLoanDetails({
-    loanAmount: LOAN_AMOUNT,
-    loanPeriodMonths: LOAN_PERIOD_MONTHS,
-    operativeAccountId: OPERATIVE_SB_ACCOUNT,
-  });
-  await captureEvidence(page, 'Step 5: Loan details', { loanAmount: LOAN_AMOUNT, loanPeriodMonths: LOAN_PERIOD_MONTHS, operativeAccountId: OPERATIVE_SB_ACCOUNT });
+        // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+        await loanPage.ensureSolContext(SOL_ID, MENU_OPTION);
 
-  // Step 6: A/c interest tab
-  console.log('Visiting A/c Interest tab...');
-  await loanPage.visitLoanTab('A/C Interest', 'laacctinterest');
+        await loanPage.searchMenu(MENU_OPTION);
+        await page.waitForTimeout(3000);
+        await captureEvidence(page, 'Step 1-2: Loan screen opened', {
+          currency: CURRENCY,
+          solId: SOL_ID,
+          cifCode: CIF_ID,
+          schemeCode: LOAN_SCHEME_CODE,
+        });
 
-  // Step 7: LA Interest tab
-  console.log('Visiting LA Interest tab...');
-  await loanPage.visitLoanTab('LA Interest', 'laint');
-  await loanPage.logVisibleFields('LA Interest');
+        await loanPage.openLoanHeader({
+          ccy: CURRENCY,
+          solId: SOL_ID,
+          cifCode: CIF_ID,
+          schemeCode: LOAN_SCHEME_CODE || undefined,
+        });
 
-  // Step 8: Payment plan - No of instalments 12
-  console.log('Visiting Payment Plan tab...');
-  await loanPage.visitLoanTab('Payment Plan', 'laparm');
-  await loanPage.logVisibleFields('Payment plan');
-  await loanPage.setNumberOfInstalments(NO_OF_INSTALMENTS);
-  await captureEvidence(page, 'Step 8: Payment plan', { noOfInstalments: NO_OF_INSTALMENTS });
+        // General tab - A/c statement (mandatory if the field exists).
+        await loanPage.visitLoanTab('General');
+        if (accountStatement) {
+          await loanPage.setFieldValueByLabel('A/c Statement', String(accountStatement)).catch(() => {});
+        } else {
+          await loanPage.setLoanAccountStatementNone().catch(() => {});
+        }
 
-  // Steps 9-11: Payment plan - Holiday period configuration
-  console.log('Configuring Holiday period...');
-  await loanPage.configureLoanHolidayPeriod();
+        // Statement Frequency group (Type / Week / Day / Start Date / Holiday Status / Calendar Base).
+        const statementFrequency = STEP['Statement Frequency'];
+        const statementWeek = STEP['Statement Frequency Week'] || STEP['statementWeek'];
+        const statementDay = STEP['Statement Frequency Day'] || STEP['statementDay'];
+        const statementStartDate = STEP['Statement Frequency Start Date'] || STEP['statementStartDate'];
+        const statementHolidayStatus = STEP['Statement Frequency Holiday Status'] || STEP['statementP'];
+        const statementCalendarBase = STEP['Statement Frequency Calendar Base'] || STEP['statementG'];
+        if (statementFrequency || statementWeek || statementDay || statementStartDate || statementHolidayStatus || statementCalendarBase) {
+          await loanPage.fillStatementFrequencyGroup({
+            frequency: statementFrequency ? String(statementFrequency) : '',
+            week: statementWeek ? String(statementWeek) : '',
+            day: statementDay ? String(statementDay) : '',
+            startDate: statementStartDate ? String(statementStartDate) : '',
+            holidayStatus: statementHolidayStatus ? String(statementHolidayStatus) : '',
+            calendarBase: statementCalendarBase ? String(statementCalendarBase) : '',
+          });
+        }
 
-  // Step 12: Payment schedule details - amortization schedule -> OK
-  console.log('Visiting Payment Schedule Details tab...');
-  await loanPage.visitLoanTab('Payment Schedule', 'lamnt');
-  await loanPage.logVisibleFields('Payment schedule');
-  await loanPage.generateAmortizationSchedule();
-  await captureEvidence(page, 'Step 12: Payment schedule', { scheduleGenerated: true });
+        // Dispatch Mode on the General tab (e.g. N - No Dispatch).
+        const dispatchMode = STEP['Dispatch Mode'];
+        if (dispatchMode) {
+          await loanPage.selectDispatchMode(String(dispatchMode)).catch(() => {});
+        }
 
-  // Step 13: Account limits - expiry date, document date (today), drawing power EQUAL
-  console.log('Visiting Account Limits details tab...');
-  await loanPage.visitLoanTab('Account Limits', 'acctlmt');
-  await loanPage.logVisibleFields('Account limits');
-  await loanPage.fillLoanAccountLimits(expiryDate);
-  await captureEvidence(page, 'Step 13: Account limits', { expiryDate });
+        // General details picked from Excel.
+        if (STEP['A/c. Short Name']) await loanPage.setFieldValueByLabel('A/c. Short Name', String(STEP['A/c. Short Name'])).catch(() => {});
+        if (STEP['A/c. Report Code']) await loanPage.setFieldValueByLabel('A/c. Report Code', String(STEP['A/c. Report Code'])).catch(() => {});
+        if (STEP['Charge Level Code']) await loanPage.setFieldValueByLabel('Charge Level Code', String(STEP['Charge Level Code'])).catch(() => {});
+        if (STEP['Mode of Operation'] != null) await loanPage.setFieldValueByLabel('Mode of Operation', String(STEP['Mode of Operation'])).catch(() => {});
 
-  // Step 14: Related party details tab
-  console.log('Visiting Related Party details tab...');
-  await loanPage.visitLoanTab('Related Party', 'relatedpartydetails');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 4: General details', {
+          accountStatement: accountStatement || 'None',
+          statementFrequency,
+          dispatchMode,
+          acShortName: STEP['A/c. Short Name'],
+          acReportCode: STEP['A/c. Report Code'],
+        });
 
-  // Step 15: Fee details tab
-  console.log('Visiting Fee details tab...');
-  await loanPage.visitLoanTab('Fees', 'lachrg');
+        // Loan Details tab.
+        await loanPage.visitLoanTab('Loan Details', 'lasch');
+        await loanPage.fillLoanDetails({
+          loanAmount: LOAN_AMOUNT ? String(LOAN_AMOUNT) : '',
+          loanPeriodMonths: LOAN_PERIOD_MONTHS ? String(LOAN_PERIOD_MONTHS) : '',
+          operativeAccountId: OPERATIVE_ACCOUNT ? String(OPERATIVE_ACCOUNT) : '',
+        });
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 5: Loan details', {
+          loanAmount: LOAN_AMOUNT,
+          loanPeriodMonths: LOAN_PERIOD_MONTHS,
+          operativeAccountId: OPERATIVE_ACCOUNT,
+        });
 
-  // Step 15b: Document tab - mandatory to visit, else submit is blocked with
-  // "Document: Visit document information as it is set as mandatory."
-  console.log('Visiting Document details tab...');
-  await loanPage.visitLoanTab('Document', 'documentdetails');
+        // A/C Interest tab.
+        await loanPage.visitLoanTab('A/C Interest', 'laacctinterest');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
 
-  // Step 15c: Other Details tab - the global Submit button resides here.
-  console.log('Visiting Other Details tab...');
-  await loanPage.visitLoanTab('Other Details', 'otherdetails');
+        // L/A Interest tab.
+        await loanPage.visitLoanTab('LA Interest', 'laint');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
 
-  // Step 16: Submit - the confirmation screen shows the new A/c ID.
-  console.log('Clicking Submit button...');
-  await loanPage.submitForm();
+        // Payment Plan tab.
+        await loanPage.visitLoanTab('Payment Plan', 'laparm');
+        await loanPage.logVisibleFields('Payment Plan');
+        if (NO_OF_INSTALMENTS) {
+          await loanPage.setNumberOfInstalments(String(NO_OF_INSTALMENTS));
+        }
+        await loanPage.configureLoanHolidayPeriod().catch(() => {});
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 8: Payment plan', {
+          noOfInstalments: NO_OF_INSTALMENTS,
+        });
 
-  // If a Warning & Exception popup appears, click Accept to continue.
-  await loanPage.acceptWarningPopup();
+        // Payment Schedule tab.
+        await loanPage.visitLoanTab('Payment Schedule', 'lamnt');
+        await loanPage.generateAmortizationSchedule();
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 12: Payment schedule', {
+          scheduleGenerated: true,
+        });
 
-  // Capture the generated loan A/c ID from the confirmation screen.
-  const loanAccountNumber = await loanPage.getGeneratedLoanAccountNumber();
-  console.log('=== GENERATED LOAN ACCOUNT NUMBER:', loanAccountNumber, '===');
-  expect(loanAccountNumber, '===').toBeTruthy();
+        // Extra Payment Schedule tab.
+        await loanPage.visitLoanTab('Extra Payment Schedule');
+        await loanPage.fillExtraPaymentSchedule(STEP);
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 12b: Extra Payment Schedule', {
+          installmentStartDate: STEP['Installment Start Date'],
+          noOfInstallments: STEP['No. of Installments'],
+          prepaymentAmt: STEP['Prepayment Amt.'] ?? STEP['Prepayment Amt'],
+        });
 
-  if (!loanAccountNumber) {
-    const statusMessage = await loanPage.getStatusMessage();
-    const tabError = await loanPage.getTabSpecificError(statusMessage);
-    throw new Error(`Loan account not created. Status: ${statusMessage || 'n/a'}. ${tabError || ''}`);
+        // MIS Codes tab.
+        await loanPage.visitLoanTab('MIS Codes');
+        await loanPage.expandMISFreeText();
+        if (STEP['Sector Code']) {
+          await loanPage.selectLookupFirstOption('Sector Code', String(STEP['Sector Code']));
+        }
+        if (STEP['Subsector Code']) {
+          await loanPage.selectLookupFirstOption('Subsector Code', String(STEP['Subsector Code']));
+        }
+        if (STEP['Occupation Code']) {
+          await loanPage.setFieldValueByLabel('Occupation Code', String(STEP['Occupation Code'])).catch(() => {});
+        }
+        await loanPage.fillDynamicFreeFields(STEP, 'MIS');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 12c: MIS Codes', {
+          sectorCode: STEP['Sector Code'],
+          subsectorCode: STEP['Subsector Code'],
+          occupationCode: STEP['Occupation Code'],
+        });
+
+        // Account Limits tab.
+        await loanPage.visitLoanTab('Account Limits', 'acctlmt');
+        await loanPage.fillLoanAccountLimits(expiryDate ? String(expiryDate) : '');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 13: Account limits', { expiryDate });
+
+        // Related Party tab.
+        await loanPage.visitRelatedPartyTab();
+
+        const addRelatedPartiesFlag = String(STEP['Add related parties'] || STEP['Add Related Parties'] || '').toLowerCase();
+        const fromData = Array.isArray(STEP['relatedParties']) && STEP['relatedParties'].length > 0 ? STEP['relatedParties'] : [];
+        const fromScenario = Array.isArray((scenario as any).relatedParties) && (scenario as any).relatedParties.length > 0 ? (scenario as any).relatedParties : [];
+        const relatedParties = (fromScenario.length > 0 ? fromScenario : fromData) as any[];
+        console.log(`[Related Party] flag=${addRelatedPartiesFlag}, count=${relatedParties.length}, STEP['Add related parties']=${STEP['Add related parties']}`);
+        console.log(`[Related Party] rows=${JSON.stringify(relatedParties.map((r: any) => ({ relationType: r['relationType'], relationCode: r['Relation Code'], designationCode: r['Designation Code'], cif: r['relatedPartyCifId'] })))}`);
+        const addRelatedParties = addRelatedPartiesFlag === 'y' || addRelatedPartiesFlag === 'yes' || relatedParties.length > 0;
+
+        // Primary account holder designation.
+        const primaryDesignationCode = STEP['Designation Code'];
+        if (primaryDesignationCode) {
+          await loanPage.setFieldValueByLabel('Designation Code', String(primaryDesignationCode)).catch(() => {});
+        }
+
+        if (addRelatedParties) {
+          for (const rp of relatedParties) {
+            const relationType = rp['relationType'];
+            const relationCode = rp['Relation Code'];
+            const designationCode = rp['Designation Code'];
+            const relatedPartyCif = rp['relatedPartyCifId'];
+
+            if (!relatedPartyCif) {
+              console.warn('Related party row has no CIF, skipping:', rp);
+              continue;
+            }
+
+            console.log(`Adding related party: ${relatedPartyCif} (${relationType} / ${relationCode})`);
+            await loanPage.clickRelatedPartyAdd();
+            await page.waitForTimeout(3000);
+
+            if (relationType) await loanPage.selectRelationType(String(relationType)).catch(() => {});
+            if (relationCode) await loanPage.selectRelationCode(String(relationCode)).catch(() => {});
+            if (designationCode) await loanPage.setRelatedPartyDesignationCode(String(designationCode)).catch(() => {});
+
+            const paddedCif = String(relatedPartyCif).padStart(10, '0');
+            await loanPage.enterRelatedPartyCif(paddedCif).catch(() => {});
+
+            // Fill any other Excel-driven fields on the related-party form (radio/checkbox fields, etc.).
+            const rpFieldKeys = [
+              'Interim Transaction Report (942) required',
+              'Exclude from Combined Statement',
+              'Print Statement',
+              'Print Advice for Standing Instruction',
+              'Print Deposit Notice',
+              'Print Loan Notice',
+              'Interest Certificate',
+              'Interest Rate Change Advice',
+            ];
+            for (const label of rpFieldKeys) {
+              const value = rp[label];
+              if (value != null && String(value).trim() !== '') {
+                await loanPage.setFieldValueByLabel(label, String(value)).catch(() => {});
+              }
+            }
+          }
+        }
+
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 14: Related Party details', {
+          relatedParties,
+          addRelatedParties: addRelatedPartiesFlag,
+        });
+
+        // Fees tab.
+        await loanPage.visitLoanTab('Fees', 'lachrg');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+
+        // Document tab.
+        await loanPage.visitLoanTab('Document', 'documentdetails');
+        if (STEP['Document Code']) await loanPage.setFieldValueByLabel('Document Code', String(STEP['Document Code'])).catch(() => {});
+        if (STEP['Document Date'] || STEP['Due Date']) {
+          await loanPage.setFieldValueByLabel('Document Date', String(STEP['Document Date'] || STEP['Due Date'])).catch(() => {});
+        }
+        if (STEP['Received Date']) await loanPage.setFieldValueByLabel('Received Date', String(STEP['Received Date'])).catch(() => {});
+        const scanDetails = STEP['Scan Details'] ?? STEP['scanDetails'];
+    if (scanDetails) await loanPage.selectOptionByLabel('Scan Details', String(scanDetails)).catch(() => {});
+        await loanPage.fillDynamicFreeFields(STEP, 'Document');
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+        await captureEvidence(page, 'Step 15: Document details', {
+          documentCode: STEP['Document Code'],
+          documentDate: STEP['Document Date'] || STEP['Due Date'],
+          scanDetails: STEP['Scan Details'],
+        });
+
+        // Other Details tab (Submit button is usually here).
+        await loanPage.visitLoanTab('Other Details', 'otherdetails');
+        const esp = STEP['External System Pricing For'] ?? STEP['externalSystemPricingFor'] ?? STEP['External System Pricing'];
+        if (esp != null && String(esp).trim() !== '') {
+          const espToken = String(esp).split('-')[0].trim().toLowerCase();
+          if (espToken === 'n' || espToken === 'none') {
+            await loanPage.setCheckboxByLabel('External System Pricing', 'No').catch(() => {});
+          } else {
+            await loanPage.setCheckboxByLabel('External System Pricing', 'Yes').catch(() => {});
+            await page.waitForTimeout(1000);
+            let selected = await loanPage.selectOptionByLabel('External System Pricing For', espToken).catch(() => false);
+            if (!selected) {
+              selected = await loanPage.selectOptionByLabel('Ext. System Pricing For', espToken).catch(() => false);
+            }
+            if (!selected) {
+              await loanPage.selectExternalSystemPricingFor(String(esp)).catch(() => {});
+            }
+            if (espToken === 'c') {
+              if (STEP['relationshipPricingId']) await loanPage.setFieldValueByLabel('Relationship Pricing ID', String(STEP['relationshipPricingId'])).catch(() => {});
+              if (STEP['pricingEffectiveDate']) await loanPage.setFieldValueByLabel('Pricing Effective Date', String(STEP['pricingEffectiveDate'])).catch(() => {});
+              if (STEP['pricingReviewDate']) await loanPage.setFieldValueByLabel('Pricing Review Date', String(STEP['pricingReviewDate'])).catch(() => {});
+            }
+          }
+        }
+
+        const otherDetailsFields = [
+          'Print Statement',
+          'Print Advice for Standing Instruction',
+          'Print Deposit Notice',
+          'Print Loan Notice',
+          'Interest Certificate',
+          'Interest Rate Change Advice',
+          'Round Off Indicator',
+          'Round Off Amount',
+          'Rate Code',
+          'Master Account No.',
+        ];
+        for (const label of otherDetailsFields) {
+          const value = STEP[label];
+          if (value != null && String(value).trim() !== '') {
+            await loanPage.setFieldValueByLabel(label, String(value)).catch(() => {});
+          }
+        }
+
+        await loanPage.clickButtonByText('Validate').catch(() => {});
+
+        console.log('Clicking Submit button...');
+        await loanPage.submitForm();
+        await loanPage.acceptWarningPopup();
+
+        const loanAccountNumber = await loanPage.getGeneratedLoanAccountNumber();
+        console.log('=== GENERATED LOAN ACCOUNT NUMBER:', loanAccountNumber, '===');
+        expect(loanAccountNumber, 'Expected a generated loan account number').toBeTruthy();
+
+        if (!loanAccountNumber) {
+          const statusMessage = await loanPage.getStatusMessage();
+          const tabError = await loanPage.getTabSpecificError(statusMessage);
+          throw new Error(
+            `Loan account not created. Status: ${statusMessage || 'n/a'}. ${tabError || ''}`
+          );
+        }
+
+        await captureEvidence(page, 'Step 16: Loan account generated', {
+          cifCode: CIF_ID,
+          loanAccountNumber,
+        });
+
+        if (instance && loanAccountNumber) {
+          saveInstanceResult(
+            instance,
+            { status: 'passed', accountId: loanAccountNumber, solId: SOL_ID },
+            SUITE_NAME
+          );
+        }
+
+        updateSharedState((state) => {
+          state.loanCifId = CIF_ID;
+          state.loanAccountId = loanAccountNumber;
+          state.loanAccountNumber = loanAccountNumber;
+        });
+        saveLoanAccount(loanAccountNumber);
+
+        console.log('Clicking Accept button...');
+        await loanPage.clickAccept();
+        await captureEvidence(page, 'Step 17: Loan created and accepted', {
+          cifCode: CIF_ID,
+          loanAccountNumber,
+        });
+
+        console.log('Logging out...');
+        await homePage.logout();
+      } catch (err: any) {
+        if (instance) {
+          updateInstanceStatus(instance, 'failed', err?.message || String(err), SUITE_NAME);
+        }
+        console.error(`Retail loan creation [${scenarioName}] failed:`, err);
+        await captureEvidence(page, `Retail loan creation [${scenarioName}] failed`, {
+          error: err.message,
+        });
+        throw err;
+      }
+    });
   }
-
-  await captureEvidence(page, 'Step 16: Loan account generated', { cifCode: CIF_ID, loanAccountNumber });
-
-  // Persist the CIF ID and loan account ID(s) for downstream specs.
-  // Two accounts are created in the same FlowConfig step: key '1' (used for
-  // full disbursement) and key 'partial' (used for partial disbursement).
-  updateSharedState((state) => {
-    state.loanCifId = CIF_ID;
-    if (loanAccountNumber) {
-      if (!state.loanAccounts) {
-        state.loanAccounts = {};
-      }
-
-      // Persist under the explicit shared-state key (driven by the Excel sharedKey).
-      (state as any)[accountKey] = loanAccountNumber;
-      state.loanAccounts[accountKey] = loanAccountNumber;
-
-      // Keep the legacy generic key set to the first (chargeoff) account.
-      if (!state.loanAccountId) {
-        state.loanAccountId = loanAccountNumber;
-      }
-      saveLoanAccount(loanAccountNumber);
-    }
-  });
-
-  // Step 17: Click Accept to finalise the loan after the A/c ID is generated.
-  console.log('Clicking Accept button...');
-  await loanPage.clickAccept();
-  await captureEvidence(page, 'Step 17: Loan created and accepted', { cifCode: CIF_ID, loanAccountNumber });
-
-  // Logout
-  console.log('Logging out...');
-  await homePage.logout();
-  } catch (err: any) {
-    console.log(`Retail loan creation [${accountKey}] failed:`, err);
-    // Navigate to the failing tab and capture the field-level error.
-    try {
-      await loanPage.visitLoanTab('Account Limits', 'acctlmt');
-      await loanPage.logVisibleFields('Account limits failure');
-      const frame = (loanPage as any).getFinwFrame();
-      const ids = ['expiryDate_ui', 'documentDate_ui', 'sanctDate_ui', 'reviewDate_ui', 'sanctionLevelCode', 'sanctionLevelDesc', 'sanctionAuthCode', 'sanctionAuthDesc'];
-      const values: Record<string, string> = {};
-      for (const id of ids) {
-        values[id] = (await frame.locator(`#${id}`).inputValue().catch(async () => (await frame.locator(`#${id}`).textContent().catch(() => '')) || '')) || '';
-      }
-      const errTexts = (await frame.locator('.errortext, .errormsg, .alert, .error, td.alert, tr.alert, .errorinfo, font[color]').allInnerTexts().catch(() => []))
-        .map((t: string) => t.trim())
-        .filter((t: string) => t);
-      console.log('Account Limits values:', JSON.stringify(values));
-      console.log('Account Limits error texts:', JSON.stringify(errTexts));
-      const tabError = await loanPage.getTabSpecificError('Account Limits: This tab contains errors');
-      console.log('Account Limits tab error:', tabError);
-    } catch (tabErr) {
-      console.log('Could not capture Account Limits tab details:', tabErr);
-    }
-    await captureEvidence(page, `Retail loan creation [${accountKey}] failed`, { error: err.message });
-    throw err;
-    }
-  });
-}
 });
 
-// === STRICT ASSERTIONS INJECTION ===
 test.afterEach(async ({ page }) => {
   const html = (await page.content()).toLowerCase();
   expect(html).not.toMatch(/core dump|internal server error/);

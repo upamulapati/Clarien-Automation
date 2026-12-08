@@ -1,0 +1,354 @@
+[
+  {
+    "tag": "input",
+    "id": "intOnPrinFlg",
+    "name": "laint.intOnPrinFlg",
+    "type": "radio",
+    "near": "Interest on Principal Yes No Principal Demand Over",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOnPrinFlg",
+    "name": "laint.intOnPrinFlg",
+    "type": "radio",
+    "near": "Interest on Principal Yes No Principal Demand Over",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "prinOvrdAtEOMFlg",
+    "name": "laint.prinOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Interest on Principal Yes No Principal Demand Over",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "prinOvrdAtEOMFlg",
+    "name": "laint.prinOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Interest on Principal Yes No Principal Demand Over",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "prinOvrdPerdMths",
+    "name": "laint.prinOvrdPerdMths",
+    "type": "text",
+    "near": "Principal Overdue After (MMM/DDD) Interest on Inte",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "prinOvrdPerdDays",
+    "name": "laint.prinOvrdPerdDays",
+    "type": "text",
+    "near": "Principal Overdue After (MMM/DDD) Interest on Inte",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOnIntFlg",
+    "name": "laint.intOnIntFlg",
+    "type": "radio",
+    "near": "Principal Overdue After (MMM/DDD) Interest on Inte",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOnIntFlg",
+    "name": "laint.intOnIntFlg",
+    "type": "radio",
+    "near": "Principal Overdue After (MMM/DDD) Interest on Inte",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOvrdAtEOMFlg",
+    "name": "laint.intOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Interest Demand Overdue at End of Month Yes No Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOvrdAtEOMFlg",
+    "name": "laint.intOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Interest Demand Overdue at End of Month Yes No Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOvrdPerdMths",
+    "name": "laint.intOvrdPerdMths",
+    "type": "text",
+    "near": "Interest Demand Overdue at End of Month Yes No Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOvrdPerdDays",
+    "name": "laint.intOvrdPerdDays",
+    "type": "text",
+    "near": "Interest Demand Overdue at End of Month Yes No Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "chrgOvrdAtEOMFlg",
+    "name": "laint.chrgOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Charge Demand Overdue at end of Month Yes No Charg",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "chrgOvrdAtEOMFlg",
+    "name": "laint.chrgOvrdAtEOMFlg",
+    "type": "radio",
+    "near": "Charge Demand Overdue at end of Month Yes No Charg",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "chrgOvrdPerdMths",
+    "name": "laint.chrgOvrdPerdMths",
+    "type": "text",
+    "near": "Charge Demand Overdue at end of Month Yes No Charg",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "chrgOvrdPerdDays",
+    "name": "laint.chrgOvrdPerdDays",
+    "type": "text",
+    "near": "Charge Demand Overdue at end of Month Yes No Charg",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "appLateFeeFlg",
+    "name": "laint.appLateFeeFlg",
+    "type": "radio",
+    "near": "Apply Late Fee for Delayed Payment Yes No Interest",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "appLateFeeFlg",
+    "name": "laint.appLateFeeFlg",
+    "type": "radio",
+    "near": "Apply Late Fee for Delayed Payment Yes No Interest",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOverdueFlg",
+    "name": "laint.intOverdueFlg",
+    "type": "radio",
+    "near": "Apply Late Fee for Delayed Payment Yes No Interest",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intOverdueFlg",
+    "name": "laint.intOverdueFlg",
+    "type": "radio",
+    "near": "Apply Late Fee for Delayed Payment Yes No Interest",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "lateFeeGrcPerdMths",
+    "name": "laint.lateFeeGrcPerdMths",
+    "type": "text",
+    "near": "Grace Period for Late Fee (MMM /DDD) Interest Defe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "lateFeeGrcPerdDays",
+    "name": "laint.lateFeeGrcPerdDays",
+    "type": "text",
+    "near": "Grace Period for Late Fee (MMM /DDD) Interest Defe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intDmdEffDate_ui",
+    "name": "laint.intDmdEffDate_ui",
+    "type": "text",
+    "near": "Grace Period for Late Fee (MMM /DDD) Interest Defe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intRtSancLimFlg",
+    "name": "laint.intRtSancLimFlg",
+    "type": "radio",
+    "near": "Interest Rate based on Loan Amt. YesNo",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "intRtSancLimFlg",
+    "name": "laint.intRtSancLimFlg",
+    "type": "radio",
+    "near": "Interest Rate based on Loan Amt. YesNo",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "defApplIntRate",
+    "name": "laint.defApplIntRate",
+    "type": "text",
+    "near": "Deferred/Applicable Interest Rate Select A - Appli",
+    "opts": []
+  },
+  {
+    "tag": "select",
+    "id": "defApplIntRateFlg",
+    "name": "laint.defApplIntRateFlg",
+    "type": "select-one",
+    "near": "Deferred/Applicable Interest Rate Select A - Appli",
+    "opts": [
+      "Select",
+      "A - Application",
+      "D - Deferment"
+    ]
+  },
+  {
+    "tag": "input",
+    "id": "penOnPrinOvrdFlg",
+    "name": "laint.penOnPrinOvrdFlg",
+    "type": "radio",
+    "near": "Penal Interest on Principal Demand Overdue Yes No ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penOnPrinOvrdFlg",
+    "name": "laint.penOnPrinOvrdFlg",
+    "type": "radio",
+    "near": "Penal Interest on Principal Demand Overdue Yes No ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penOnIntOvrdFlg",
+    "name": "laint.penOnIntOvrdFlg",
+    "type": "radio",
+    "near": "Penal Interest on Principal Demand Overdue Yes No ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penOnIntOvrdFlg",
+    "name": "laint.penOnIntOvrdFlg",
+    "type": "radio",
+    "near": "Penal Interest on Principal Demand Overdue Yes No ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalProdMthdFlg",
+    "name": "laint.penalProdMthdFlg",
+    "type": "radio",
+    "near": "Normal Interest Product Method FullDifferential Pe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalProdMthdFlg",
+    "name": "laint.penalProdMthdFlg",
+    "type": "radio",
+    "near": "Normal Interest Product Method FullDifferential Pe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalRateMthdFlg",
+    "name": "laint.penalRateMthdFlg",
+    "type": "radio",
+    "near": "Normal Interest Product Method FullDifferential Pe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalRateMthdFlg",
+    "name": "laint.penalRateMthdFlg",
+    "type": "radio",
+    "near": "Normal Interest Product Method FullDifferential Pe",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalRateMthdFlg",
+    "name": "laint.penalRateMthdFlg",
+    "type": "radio",
+    "near": "Normal Interest Product Method FullDifferential Pe",
+    "opts": []
+  },
+  {
+    "tag": "select",
+    "id": "penIntBasedOn",
+    "name": "laint.penIntBasedOn",
+    "type": "select-one",
+    "near": "Penal Interest Based On Select O - Overdue Amt. L ",
+    "opts": [
+      "Select",
+      "O - Overdue Amt.",
+      "L - Loan Outstanding"
+    ]
+  },
+  {
+    "tag": "input",
+    "id": "fullPenalMthdFlg",
+    "name": "laint.fullPenalMthdFlg",
+    "type": "radio",
+    "near": "Penal Interest Based On Select O - Overdue Amt. L ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "fullPenalMthdFlg",
+    "name": "laint.fullPenalMthdFlg",
+    "type": "radio",
+    "near": "Penal Interest Based On Select O - Overdue Amt. L ",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "grcPrdForPnlIntMths",
+    "name": "laint.grcPrdForPnlIntMths",
+    "type": "text",
+    "near": "Grace Period for Penal Interest (MMM/DDD) Penal In",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "grcPrdForPnlIntDays",
+    "name": "laint.grcPrdForPnlIntDays",
+    "type": "text",
+    "near": "Grace Period for Penal Interest (MMM/DDD) Penal In",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalIntApplnMthdFlg",
+    "name": "laint.penalIntApplnMthdFlg",
+    "type": "radio",
+    "near": "Grace Period for Penal Interest (MMM/DDD) Penal In",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalIntApplnMthdFlg",
+    "name": "laint.penalIntApplnMthdFlg",
+    "type": "radio",
+    "near": "Grace Period for Penal Interest (MMM/DDD) Penal In",
+    "opts": []
+  }
+]

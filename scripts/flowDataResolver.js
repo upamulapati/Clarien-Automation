@@ -277,6 +277,23 @@ function resolve(dataSheet, dataRowId, outputPath) {
       buildTransferDebits(product.data);
       selected.push(product);
     }
+  } else if (dataSheet.toLowerCase() === 'retail_loans') {
+    // Group rows by instance. The main row has Sheet='Main' (or empty); any
+    // row with Sheet='Related Party' belongs to the same account instance.
+    for (const id of ids) {
+      const groupRows = rows.filter(r => Number(r.instance) === id);
+      if (groupRows.length === 0) {
+        console.warn(`[flowDataResolver] No rows with instance=${id} in sheet "${dataSheet}" - skipping.`);
+        continue;
+      }
+      const mainRow = groupRows.find(r => String(r.Sheet || '').trim().toLowerCase() !== 'related party') || groupRows[0];
+      const relatedRows = groupRows.filter(r => String(r.Sheet || '').trim().toLowerCase() === 'related party');
+      const product = toProductRow(mainRow);
+      if (relatedRows.length > 0) {
+        product.data.relatedParties = relatedRows.map(r => toProductRow(r).data);
+      }
+      selected.push(product);
+    }
   } else {
     for (const id of ids) {
       const row = rows.find(r => Number(r.instance) === id);

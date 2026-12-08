@@ -3,12 +3,15 @@ import { getSharedValue } from '../../helpers/sharedState';
 import { ServicePackPage } from '../../pages/servicepackpage';
 import { RETAIL_LOAN_DATA } from '../../config/excelTestData';
 
-// Loan account used for the SPCAACLA close-and-verify scenario.
+// Loan account used for the SPCAACLA close-and-verify scenario (defaults to loanAccountId).
 const STEP = RETAIL_LOAN_DATA[0]?.data ?? {};
-const LOAN_KEY = STEP.sharedKey ?? 'payoffLoanAccountId';
-const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => (state as any)[String(LOAN_KEY)] as string);
-if (!LOAN_ACCOUNT_NUMBER) throw new Error(`Payoff loan account for shared key '${LOAN_KEY}' must be available from the creation spec`);
-console.log(`[SharedState] Using loan account (key: ${LOAN_KEY}):`, LOAN_ACCOUNT_NUMBER);
+const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => {
+  const stepKey = STEP['loanAccountId'] ?? STEP['sharedKey'];
+  if (stepKey) return (state as any)[String(stepKey)] ?? (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+  return (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+});
+if (!LOAN_ACCOUNT_NUMBER) throw new Error('loanAccountId must be available from the creation spec');
+console.log('[SharedState] Using loan account:', LOAN_ACCOUNT_NUMBER);
 
 test('SPCAACLA - CAACLA retail loan close and verify', async ({ page }) => {
   test.setTimeout(300000);
@@ -16,7 +19,7 @@ test('SPCAACLA - CAACLA retail loan close and verify', async ({ page }) => {
 
   const servicePackPage = new ServicePackPage(page);
 
-  const result = await servicePackPage.servicePackCAACLAClosureAndVerification(LOAN_ACCOUNT_NUMBER);
+  const result = await servicePackPage.servicePackCAACLAClosureAndVerification(LOAN_ACCOUNT_NUMBER, { solId: STEP['Sol Id'] });
 
   console.log('====================================');
   console.log('CAACLA close message:', result.closeMessage);

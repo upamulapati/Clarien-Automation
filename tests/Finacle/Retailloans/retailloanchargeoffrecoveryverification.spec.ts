@@ -11,11 +11,14 @@ const PASSWORD = CREDENTIALS.verifierCredentials.password;
 
 const STEP = RETAIL_LOAN_DATA[0]?.data ?? {};
 
-// Same loan account that was used in the HRACO recovery spec.
-const LOAN_KEY = STEP.sharedKey ?? 'chargeoffLoanAccountId';
-const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => (state as any)[String(LOAN_KEY)] as string);
-if (!LOAN_ACCOUNT_NUMBER) throw new Error(`Chargeoff loan account for shared key '${LOAN_KEY}' must be available from the creation spec`);
-console.log(`[SharedState] Using loan account (key: ${LOAN_KEY}):`, LOAN_ACCOUNT_NUMBER);
+// Same loan account that was used in the HRACO recovery spec (defaults to loanAccountId).
+const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => {
+  const stepKey = STEP['loanAccountId'] ?? STEP['sharedKey'];
+  if (stepKey) return (state as any)[String(stepKey)] ?? (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+  return (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+});
+if (!LOAN_ACCOUNT_NUMBER) throw new Error('loanAccountId must be available from the creation spec');
+console.log('[SharedState] Using loan account:', LOAN_ACCOUNT_NUMBER);
 
 test('HROCA - verify chargeoff recovery for retail loan', async ({ page }) => {
   test.setTimeout(300000);
@@ -23,6 +26,10 @@ test('HROCA - verify chargeoff recovery for retail loan', async ({ page }) => {
 
   const { homePage } = await loginToFinacle(page, USERNAME, PASSWORD);
   const recoveryPage = new RetailLoanChargeoffRecoveryPage(page);
+  const menuOption = (STEP['menuOption'] as string) || 'HRACO';
+  const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
+  await recoveryPage.selectCoreServer();
+  await recoveryPage.ensureSolContext(SOL_ID, menuOption);
 
   try {
     const result = await recoveryPage.verifyRecovery({

@@ -1,0 +1,288 @@
+[
+  {
+    "tag": "input",
+    "id": "sanctionLimit",
+    "name": "acctlmt.sanctionLimit",
+    "type": "text",
+    "near": "Sanction Limit Limit Level Interest A/c. Level Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitLevelInterest",
+    "name": "acctlmt.limitLevelInterest",
+    "type": "radio",
+    "near": "Sanction Limit Limit Level Interest A/c. Level Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitLevelInterest",
+    "name": "acctlmt.limitLevelInterest",
+    "type": "radio",
+    "near": "Sanction Limit Limit Level Interest A/c. Level Int",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitLevelInterest",
+    "name": "acctlmt.limitLevelInterest",
+    "type": "radio",
+    "near": "Margin Interest",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctDate_ui",
+    "name": "acctlmt.sanctDate_ui",
+    "type": "text",
+    "near": "Sanction Date Expiry Date *",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "expiryDate_ui",
+    "name": "acctlmt.expiryDate_ui",
+    "type": "text",
+    "near": "Sanction Date Expiry Date *",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitPenalMths",
+    "name": "acctlmt.limitPenalMths",
+    "type": "text",
+    "near": "Limit Penal Days (Months/Days) Document Date *",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitPenalDays",
+    "name": "acctlmt.limitPenalDays",
+    "type": "text",
+    "near": "Limit Penal Days (Months/Days) Document Date *",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "documentDate_ui",
+    "name": "acctlmt.documentDate_ui",
+    "type": "text",
+    "near": "Limit Penal Days (Months/Days) Document Date *",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "tempFld_ui",
+    "name": "acctlmt.tempFld_ui",
+    "type": "text",
+    "near": "Penal Interest Start Date",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "reviewDate_ui",
+    "name": "acctlmt.reviewDate_ui",
+    "type": "text",
+    "near": "Review Date Sanction Level",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctionLevelCode",
+    "name": "acctlmt.sanctionLevelCode",
+    "type": "text",
+    "near": "Review Date Sanction Level",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctionLevelDesc",
+    "name": "acctlmt.sanctionLevelDesc",
+    "type": "text",
+    "near": "Review Date Sanction Level",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctionAuthCode",
+    "name": "acctlmt.sanctionAuthCode",
+    "type": "text",
+    "near": "Sanction Authority Limit Ref. No.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctionAuthDesc",
+    "name": "acctlmt.sanctionAuthDesc",
+    "type": "text",
+    "near": "Sanction Authority Limit Ref. No.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "sanctionRefNum",
+    "name": "acctlmt.sanctionRefNum",
+    "type": "text",
+    "near": "Sanction Authority Limit Ref. No.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "normalInterestRate",
+    "name": "acctlmt.normalInterestRate",
+    "type": "text",
+    "near": "Normal Interest Rate Penal Interest Rate",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "penalInterestRate",
+    "name": "acctlmt.penalInterestRate",
+    "type": "text",
+    "near": "Normal Interest Rate Penal Interest Rate",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "marginInterestRate",
+    "name": "acctlmt.marginInterestRate",
+    "type": "text",
+    "near": "Margin Interest Rate",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "custDrPref",
+    "name": "acctlmt.custDrPref",
+    "type": "text",
+    "near": "Customer Debit Preferential A/c. Debit Preferentia",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "acctDrPref",
+    "name": "acctlmt.acctDrPref",
+    "type": "text",
+    "near": "Customer Debit Preferential A/c. Debit Preferentia",
+    "opts": []
+  },
+  {
+    "tag": "select",
+    "id": "drawingPowerInd",
+    "name": "acctlmt.drawingPowerInd",
+    "type": "select-one",
+    "near": "Drawing Power Indicator * Select D - Derived E - E",
+    "opts": [
+      "Select",
+      "D - Derived",
+      "E - Equal",
+      "M - Maintained",
+      "P - Parent"
+    ]
+  },
+  {
+    "tag": "input",
+    "id": "drawingPowerPcnt",
+    "name": "acctlmt.drawingPowerPcnt",
+    "type": "text",
+    "near": "Drawing Power Indicator * Select D - Derived E - E",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitIdPrefix",
+    "name": "acctlmt.limitIdPrefix",
+    "type": "text",
+    "near": "",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitIdSuffix",
+    "name": "acctlmt.limitIdSuffix",
+    "type": "text",
+    "near": "",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "limitIdSuffixDesc",
+    "name": "acctlmt.limitIdSuffixDesc",
+    "type": "text",
+    "near": "",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "drawingPower",
+    "name": "acctlmt.drawingPower",
+    "type": "text",
+    "near": "Drawing Power",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "dacclimitAbs",
+    "name": "acctlmt.dacclimitAbs",
+    "type": "text",
+    "near": "DACC Limit Absolute DACC Limit Pcnt.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "dacclimitPcnt",
+    "name": "acctlmt.dacclimitPcnt",
+    "type": "text",
+    "near": "DACC Limit Absolute DACC Limit Pcnt.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "dafaLimitAbs",
+    "name": "acctlmt.dafaLimitAbs",
+    "type": "text",
+    "near": "DAFA Limit Absolute DAFA Limit Pcnt.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "dafaLimitPcnt",
+    "name": "acctlmt.dafaLimitPcnt",
+    "type": "text",
+    "near": "DAFA Limit Absolute DAFA Limit Pcnt.",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "acctRecalledFlg",
+    "name": "acctlmt.acctRecalledFlg",
+    "type": "radio",
+    "near": "A/c. Recalled YesNo",
+    "opts": []
+  },
+  {
+    "tag": "input",
+    "id": "acctRecalledFlg",
+    "name": "acctlmt.acctRecalledFlg",
+    "type": "radio",
+    "near": "A/c. Recalled YesNo",
+    "opts": []
+  },
+  {
+    "tag": "textarea",
+    "id": "securityDesc",
+    "name": "acctlmt.securityDesc",
+    "type": "textarea",
+    "near": "Security Description Notes",
+    "opts": []
+  },
+  {
+    "tag": "textarea",
+    "id": "remarks",
+    "name": "acctlmt.remarks",
+    "type": "textarea",
+    "near": "Security Description Notes",
+    "opts": []
+  }
+]

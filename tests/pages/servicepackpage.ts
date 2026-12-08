@@ -1058,6 +1058,30 @@ export class ServicePackPage {
     await new HomePage(this.page).logout().catch(() => {});
   }
 
+  async servicePackRetailLoanDisbursementValidation(
+    accountId: string,
+    fallback?: { transactionId?: string | null; transactionDate?: string | null }
+  ): Promise<{ transactionId: string; transactionDate: string }> {
+    console.log('Starting service pack validation for retail loan disbursement...');
+
+    const auditResult = await this.servicePackRetailLoanDisbursementAuditValidation(accountId);
+    console.log('HAFI MCTD service pack validation assertion passed');
+
+    const transactionId = auditResult.transactionId ?? fallback?.transactionId ?? null;
+    const transactionDate = auditResult.transactionDate ?? fallback?.transactionDate ?? null;
+
+    console.log('Captured Transaction ID:', transactionId ?? 'NOT CAPTURED');
+    expect(transactionId).toBeTruthy();
+    console.log('Captured Transaction Date:', transactionDate ?? 'NOT CAPTURED');
+    expect(transactionDate).toBeTruthy();
+
+    const htmTransactionDate = (await getApplicationDate(this.page)).replace(/-/g, '/');
+    console.log('Using HTM transaction date:', htmTransactionDate);
+    await this.servicePackRetailLoanDisbursementHtmValidation(transactionId as string, htmTransactionDate);
+
+    return { transactionId: transactionId as string, transactionDate: transactionDate as string };
+  }
+
   async servicePackRetailLoanReversalDisbursementValidation(message: string | null): Promise<void> {
     expect(message).toContain('Reversal of Disbursement is successful');
     console.log('Reversal of Disbursement is successful');
@@ -2602,6 +2626,7 @@ export class ServicePackPage {
 
   async servicePackCAACLAClosureAndVerification(
     accountId: string = '3200000052',
+    options?: { solId?: string },
   ): Promise<{
     closeMessage: string | null;
     verifyMessage: string | null;
@@ -2617,6 +2642,10 @@ export class ServicePackPage {
     let homePage = await this.login(COMMON_DATA.credentials.username, COMMON_DATA.credentials.password);
     try {
       await this.accountPage.selectCoreServer();
+
+      // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+      await this.accountPage.ensureSolContext(options?.solId, 'CAACLA');
+
       await this.accountPage.searchMenu('CAACLA');
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectFunction('Close');
@@ -2660,6 +2689,10 @@ export class ServicePackPage {
     homePage = await this.login(COMMON_DATA.verifierCredentials.username, COMMON_DATA.verifierCredentials.password);
     try {
       await this.accountPage.selectCoreServer();
+
+      // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+      await this.accountPage.ensureSolContext(options?.solId, 'CAACLA');
+
       await this.accountPage.searchMenu('CAACLA');
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectFunction('Verify');

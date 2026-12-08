@@ -11,11 +11,14 @@ const MAKER = CREDENTIALS.credentials;
 
 const STEP = RETAIL_LOAN_DATA[0]?.data ?? {};
 
-// Test data: loan account to be charged off.
-const LOAN_KEY = STEP.sharedKey ?? 'chargeoffLoanAccountId';
-const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => (state as any)[String(LOAN_KEY)] as string);
-if (!LOAN_ACCOUNT_NUMBER) throw new Error(`Chargeoff loan account for shared key '${LOAN_KEY}' must be available from the creation spec`);
-console.log(`[SharedState] Using loan account (key: ${LOAN_KEY}):`, LOAN_ACCOUNT_NUMBER);
+// Test data: loan account to be charged off (defaults to the generic loanAccountId).
+const LOAN_ACCOUNT_NUMBER = getSharedValue<string>((state) => {
+  const stepKey = STEP['loanAccountId'] ?? STEP['sharedKey'];
+  if (stepKey) return (state as any)[String(stepKey)] ?? (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+  return (state as any).loanAccountId ?? (state as any).loanAccountNumber;
+});
+if (!LOAN_ACCOUNT_NUMBER) throw new Error('loanAccountId must be available from the creation spec');
+console.log('[SharedState] Using loan account:', LOAN_ACCOUNT_NUMBER);
 
 test('HCOLA - retail loan chargeoff', async ({ page }) => {
   test.setTimeout(300000);
@@ -23,6 +26,10 @@ test('HCOLA - retail loan chargeoff', async ({ page }) => {
 
   const { homePage } = await loginToFinacle(page, MAKER.username, MAKER.password);
   const chargeoffPage = new RetailLoanChargeoffPage(page);
+  const menuOption = (STEP['menuOption'] as string) || 'HCOLA';
+  const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
+  await chargeoffPage.selectCoreServer();
+  await chargeoffPage.ensureSolContext(SOL_ID, menuOption);
 
   try {
     const result = await chargeoffPage.performChargeoff({
