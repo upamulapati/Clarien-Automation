@@ -3,8 +3,25 @@ const path = require('path');
 const xlsx = require('xlsx');
 const { crm, inflateFromHeaders, modInflate } = require('./crmDataLayout');
 
-const EXCEL = path.resolve(__dirname, '../data/test-data.xlsx');
+const DEFAULT_EXCEL = path.resolve(__dirname, '../data/test-data.xlsx');
 const STEP_DATA = path.resolve(__dirname, '../data/crm-step-data.json');
+
+function resolveExcelPath(providedPath) {
+  if (providedPath) return path.resolve(providedPath);
+  if (process.env.TEST_DATA_EXCEL_PATH) return path.resolve(process.env.TEST_DATA_EXCEL_PATH);
+  if (process.env.FLOW_CONFIG_EXCEL) return path.resolve(process.env.FLOW_CONFIG_EXCEL);
+  return DEFAULT_EXCEL;
+}
+
+function readWorkbook(excelPath, providedWorkbook) {
+  if (providedWorkbook) return providedWorkbook;
+  if (!fs.existsSync(excelPath)) {
+    throw new Error(`Workbook not found: ${excelPath}`);
+  }
+  const buffer = fs.readFileSync(excelPath);
+  const wb = xlsx.read(buffer, { type: 'buffer' });
+  return wb;
+}
 
 /**
  * Read data/test-data.xlsx, find the requested row from the given sheet, and
@@ -101,14 +118,11 @@ function attachRepeatableArrays(endToEnd, rows) {
   }
 }
 
-function resolve(customerType, dataRowId, sheet = 'CRM') {
-  if (!fs.existsSync(EXCEL)) {
-    throw new Error(`CRM workbook not found: ${EXCEL}`);
-  }
-
-  const wb = xlsx.readFile(EXCEL);
+function resolve(customerType, dataRowId, sheet = 'CRM', workbook, excelPath) {
+  const targetExcelPath = resolveExcelPath(excelPath);
+  const wb = readWorkbook(targetExcelPath, workbook);
   if (!wb.Sheets[sheet]) {
-    throw new Error(`data/test-data.xlsx does not contain a "${sheet}" sheet`);
+    throw new Error(`${targetExcelPath} does not contain a "${sheet}" sheet`);
   }
 
   const ws = wb.Sheets[sheet];

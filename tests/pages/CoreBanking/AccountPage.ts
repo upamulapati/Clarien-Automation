@@ -67,7 +67,7 @@ export class AccountPage {
   private evidenceCounter = 0;
   private capturedEvidenceHashes = new Set<string>();
 
-  private async capturePreActionEvidence(step: string): Promise<void> {
+  protected async capturePreActionEvidence(step: string): Promise<void> {
     const fields = await gatherPageInputData(this.page);
     const hash = JSON.stringify(Object.entries(fields).sort((a, b) => a[0].localeCompare(b[0])));
     if (this.capturedEvidenceHashes.has(hash)) {
@@ -973,7 +973,7 @@ export class AccountPage {
         'span[id*="msg" i]',
         'div[id*="msg" i]',
       ];
-      const statusKeywords = /\b(successfully|posted|completed|failed|failure|error|invalid|cannot|not\s+posted|unsuccessful|authorised|authorized|verified|approved|rejected|modified|deleted|created|added|disbursed|generated|rescheduled|suspended|fatal|E\d+)\b/i;
+      const statusKeywords = /\b(successfully|posted|completed|failed|failure|error|invalid|cannot|can't|can\s+not|not\s+posted|unsuccessful|transactions\s+exist|Flow\s+related\s+fields|be\s+changed|authorised|authorized|verified|approved|rejected|modified|deleted|created|added|disbursed|generated|rescheduled|suspended|fatal|E\d+)\b/i;
       const sessionNoise = /(Last Successful Login|Last Failed Login|Account Expiry Date|Last login time|Last logout time|Client machine)/i;
       const noise = /^\s*(Error Details(?:\s+[A-Za-z/\.\s]+)*|Error Messages|Error Code|Error Code Description|Type Error Code Description|User Information Messages)\s*$/i;
 
@@ -1022,8 +1022,8 @@ export class AccountPage {
       if (relevant.length === 0) return null;
 
       const successKeywords = /\b(success|successfully|posted|completed|authorised|authorized|verified|approved|modified|created|deleted|added|disbursed|generated)\b/i;
-      const errorKeywords = /\b(failed|failure|error|invalid|cannot|not\s+posted|unsuccessful|rejected)\b/i;
-      const specificErrorKeywords = /\b(fatal|E\d+|suspended|rejected|invalid|cannot|not\s+posted|unsuccessful|failed|failure)\b/i;
+      const errorKeywords = /\b(failed|failure|error|invalid|cannot|can't|can\s+not|not\s+posted|unsuccessful|rejected|transactions\s+exist|Flow\s+related\s+fields|be\s+changed)\b/i;
+      const specificErrorKeywords = /\b(fatal|E\d+|suspended|rejected|invalid|cannot|can't|can\s+not|not\s+posted|unsuccessful|failed|failure|transactions\s+exist|Flow\s+related\s+fields|be\s+changed)\b/i;
 
       relevant.sort((a, b) => {
         const aSuccess = successKeywords.test(a) ? 1 : 0;
@@ -2208,10 +2208,10 @@ export class AccountPage {
   // Fills a text field by finding a visible cell whose text starts with
   // labelText, then fills the first enabled input in the same row. Falls back
   // to a Playwright row locator if the JS evaluate approach fails.
-  async fillByLabel(labelText: string, value: string): Promise<boolean> {
+  async fillByLabel(labelText: string, value: string, inputIndex?: number): Promise<boolean> {
     const finwFrame = this.getFinwFrame();
     try {
-      const filled = await finwFrame.evaluate(({ label, val }) => {
+      const filled = await finwFrame.evaluate(({ label, val, inputIndex }) => {
         const cells = Array.from(document.querySelectorAll('td, th'));
         const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
         const labelNorm = normalize(label);
@@ -2269,7 +2269,7 @@ export class AccountPage {
           return idx >= 0 ? idx : 0;
         };
 
-        const inputOffset = getInputOffset(labelCell.textContent?.trim() || '', labelNorm);
+        const inputOffset = inputIndex !== undefined ? inputIndex : getInputOffset(labelCell.textContent?.trim() || '', labelNorm);
 
         const updateBackend = (input: HTMLInputElement) => {
           if (input.id && input.id.endsWith('_ui')) {
@@ -2371,7 +2371,7 @@ export class AccountPage {
         }
 
         return { ok: false, reason: `no input found after label: ${label}` };
-      }, { label: labelText, val: value });
+      }, { label: labelText, val: value, inputIndex });
       console.log(`fillByLabel("${labelText}", "${value}"): ${JSON.stringify(filled)}`);
       if (filled.ok) return true;
     } catch (e) {
@@ -7860,7 +7860,8 @@ export class AccountPage {
       const base = new Date();
       const future = new Date(base);
       future.setDate(base.getDate() + 7);
-      const dateStr = date ?? `${String(future.getDate()).padStart(2, '0')}-${String(future.getMonth() + 1).padStart(2, '0')}-${future.getFullYear()}`;
+      const effectiveDate = date && date.trim() ? date : undefined;
+      const dateStr = effectiveDate ?? `${String(future.getDate()).padStart(2, '0')}-${String(future.getMonth() + 1).padStart(2, '0')}-${future.getFullYear()}`;
 
       const candidates = [
         '#nextPrntDate_ui',

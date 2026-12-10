@@ -6,9 +6,41 @@ const { resolve: resolveCrmStep } = require('./crmDataResolver');
 const { resolve: resolveFlowData, resolveProduct } = require('./flowDataResolver');
 
 const suiteName = process.argv[2];
+const cwd = path.resolve(__dirname, '..');
+const approvedDataDir = path.resolve(cwd, 'data');
+
+function resolveRunExcel(fileName, envPath, defaultName) {
+  const input = fileName || envPath || defaultName;
+  if (!input) {
+    throw new Error('Excel file name or TEST_DATA_EXCEL_PATH environment variable is required.');
+  }
+  const resolved = path.isAbsolute(input) ? input : path.resolve(approvedDataDir, input);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Excel file not found: ${resolved}`);
+  }
+  const rel = path.relative(approvedDataDir, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Excel file must be inside the approved data directory.');
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  if (ext !== '.xlsx' && ext !== '.xls') {
+    throw new Error('Only .xlsx or .xls Excel files are accepted.');
+  }
+  return resolved;
+}
+
+let resolvedExcelPath;
+try {
+  resolvedExcelPath = resolveRunExcel(process.argv[3], process.env.TEST_DATA_EXCEL_PATH, 'test-data.xlsx');
+  process.env.TEST_DATA_EXCEL_PATH = resolvedExcelPath;
+} catch (e) {
+  console.error(`Error: ${e.message}`);
+  console.error('Usage: node scripts/runOrdered.js <suiteName> [<excelFileName>]');
+  process.exit(1);
+}
 
 if (!suiteName) {
-  console.error('Usage: node scripts/runOrdered.js <suiteName>');
+  console.error('Usage: node scripts/runOrdered.js <suiteName> [<excelFileName>]');
   process.exit(1);
 }
 
@@ -28,11 +60,11 @@ console.log(`[runOrdered] Ensured shared state file exists: ${sharedStateFile}`)
 
 const headed = process.env.CI ? '' : '--headed';
 const patchScript = path.resolve(__dirname, 'patch-fs.js').replace(/\\/g, '/');
-const cwd = path.resolve(__dirname, '..');
 const env = {
   ...process.env,
   NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${patchScript}"`.trim(),
   PLAYWRIGHT_NO_CLEAR_ALLURE: '1',
+  TEST_DATA_EXCEL_PATH: resolvedExcelPath,
 };
 
 if (suiteName === 'flow6' || suiteName === 'flow9') {
@@ -212,10 +244,14 @@ function getFlow9StepEnv(file, state, htmOccurrence, modOccurrence, lastHtmOverr
   return overrides;
 }
 
-function getFlowFromExcel(suiteName) {
-  const excelPath = path.resolve(__dirname, '../data/test-data.xlsx');
-  if (!fs.existsSync(excelPath)) return null;
-  const wb = xlsx.readFile(excelPath);
+const flowConfigWorkbook = fs.existsSync(resolvedExcelPath)
+  ? xlsx.read(fs.readFileSync(resolvedExcelPath), { type: 'buffer' })
+  : null;
+
+function getFlowFromExcel(suiteName, workbook) {
+  const excelPath = process.env.TEST_DATA_EXCEL_PATH;
+  if (!excelPath || !fs.existsSync(excelPath)) return null;
+  const wb = workbook || xlsx.read(fs.readFileSync(excelPath), { type: 'buffer' });
   if (!wb.Sheets['FlowConfig']) return null;
 
   const rows = xlsx.utils.sheet_to_json(wb.Sheets['FlowConfig']);
@@ -229,8 +265,8 @@ function getFlowFromExcel(suiteName) {
   return { files, steps: sorted };
 }
 
-function resolveFlow(suiteName) {
-  const fromExcel = getFlowFromExcel(suiteName);
+function resolveFlow(suiteName, workbook) {
+  const fromExcel = getFlowFromExcel(suiteName, workbook);
   if (fromExcel) return fromExcel;
   if (testOrder[suiteName.toLowerCase()]) return { files: testOrder[suiteName.toLowerCase()] };
   console.error(`Suite "${suiteName}" not found in FlowConfig or testOrder.json.`);
@@ -286,7 +322,7 @@ const allureReportDir = path.resolve(cwd, 'reports/allure-report');
 console.log('Previous reports cleaned.\n');
 
 const startTime = Date.now();
-const flow = resolveFlow(suiteName);
+const flow = resolveFlow(suiteName, flowConfigWorkbook);
 const files = flow.files;
 const steps = flow.steps || [];
 console.log(`Running suite: ${suiteName} (${files.length} spec(s))\n`);
@@ -304,7 +340,10 @@ let lastFlow9HtmOverrides = null;
 for (let i = 0; i < files.length; i++) {
   const file = files[i];
   console.log(`[${i + 1}/${files.length}] ${file}`);
-  const command=`npx playwright test --workers=1 ${file} ${headed}`;
+  // Top-up deposit ordered flow should execute the configured instance exactly once;
+  // do not rely on Playwright's CI retry setting for ordered steps.
+  const retries = suiteName === 'topupdeposit' ? '--retries=0' : '';
+  const command=`npx playwright test --workers=1 ${retries} ${file} ${headed}`.trim();
   //const command=`npx playwright test --workers=1 ${file}`;
   env.CIF_MOD_FLOW = suiteName;
 
@@ -322,10 +361,10 @@ for (let i = 0; i < files.length; i++) {
 
   if (steps[i] && steps[i].dataSheet && steps[i].dataRowId != null) {
     if (steps[i].dataSheet === 'CRM' && steps[i].customerType) {
-      const stepFile = resolveCrmStep(steps[i].customerType, Number(steps[i].dataRowId));
+      const stepFile = resolveCrmStep(steps[i].customerType, Number(steps[i].dataRowId), 'CRM', flowConfigWorkbook, resolvedExcelPath);
       stepOverrides.CRM_STEP_DATA = stepFile;
     } else {
-      const stepFile = resolveFlowData(steps[i].dataSheet, steps[i].dataRowId, path.resolve(cwd, 'data', 'flow-step-data.json'));
+      const stepFile = resolveFlowData(steps[i].dataSheet, steps[i].dataRowId, path.resolve(cwd, 'data', 'flow-step-data.json'), resolvedExcelPath, flowConfigWorkbook);
       stepOverrides.STEP_DATA = stepFile;
     }
   }
@@ -337,7 +376,7 @@ for (let i = 0; i < files.length; i++) {
 
   // Top-up deposit HTM funding reuses the existing savings-funding transfer row.
   if (suiteName === 'topupdeposit' && file.includes('accountfundingsavingsaccount.spec.ts')) {
-    const stepFile = resolveFlowData('TransferMaintenanceData', 2, path.resolve(cwd, 'data', 'flow-step-data.json'));
+    const stepFile = resolveFlowData('TransferMaintenanceData', 2, path.resolve(cwd, 'data', 'flow-step-data.json'), resolvedExcelPath, flowConfigWorkbook);
     stepOverrides.STEP_DATA = stepFile;
   }
 
@@ -350,7 +389,9 @@ for (let i = 0; i < files.length; i++) {
         const stepFile = resolveFlowData(
           String(dataSheet).toUpperCase(),
           dataRowId,
-          path.resolve(cwd, 'data', 'hpordm-step-data.json')
+          path.resolve(cwd, 'data', 'hpordm-step-data.json'),
+          resolvedExcelPath,
+          flowConfigWorkbook
         );
         stepOverrides.HPORDM_STEP_DATA = stepFile;
       } else {
@@ -371,7 +412,9 @@ for (let i = 0; i < files.length; i++) {
         'termdeposit',
         path.resolve(cwd, 'data', 'term-deposit-step-data.json'),
         'termDepositTestData',
-        { flowName: 'termdeposit', menuOption: 'HOAACTD', function: 'Add', enabled: 'Y' }
+        { flowName: 'termdeposit', menuOption: 'HOAACTD', function: 'Add', enabled: 'Y' },
+        resolvedExcelPath,
+        flowConfigWorkbook
       );
       stepOverrides.TERM_DEPOSIT_STEP_DATA = stepFile;
     } catch (e) {
@@ -387,7 +430,9 @@ for (let i = 0; i < files.length; i++) {
       const stepFile = resolveFlowData(
         steps[i]?.dataSheet || 'topup_deposits',
         steps[i]?.dataRowId ?? 1,
-        path.resolve(cwd, 'data', 'top-up-deposit-step-data.json')
+        path.resolve(cwd, 'data', 'top-up-deposit-step-data.json'),
+        resolvedExcelPath,
+        flowConfigWorkbook
       );
       stepOverrides.TOP_UP_DEPOSIT_STEP_DATA = stepFile;
     } catch (e) {
@@ -405,7 +450,9 @@ for (let i = 0; i < files.length; i++) {
         'demanddraft',
         path.resolve(cwd, 'data', 'demand-draft-step-data.json'),
         'demandDraftTestData',
-        { flowName: 'demanddraft', menuOption: 'HDDMI', function: 'Add', enabled: 'Y' }
+        { flowName: 'demanddraft', menuOption: 'HDDMI', function: 'Add', enabled: 'Y' },
+        resolvedExcelPath,
+        flowConfigWorkbook
       );
       stepOverrides.DD_STEP_DATA = stepFile;
     } catch (e) {

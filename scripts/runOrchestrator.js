@@ -20,15 +20,62 @@ const {
 const { resolve: resolveCrmStep } = require('./crmDataResolver');
 const { resolve: resolveFlowData } = require('./flowDataResolver');
 
-const suiteName = process.argv[2];
-const DRY_RUN = process.argv.includes('--dry-run') || process.env.DRY_RUN === '1';
+const cwd = path.resolve(__dirname, '..');
+const approvedDataDir = path.resolve(cwd, 'data');
+
+function showUsage() {
+  console.error('Usage:');
+  console.error('  node scripts/runOrchestrator.js <flowName> <excelFileName> [--dry-run]');
+}
+
+function resolveAndValidateExcel(fileName, approvedDir) {
+  if (!fileName || typeof fileName !== 'string') {
+    throw new Error('Excel file name is required.');
+  }
+  let resolved;
+  if (path.isAbsolute(fileName)) {
+    resolved = path.resolve(fileName);
+  } else {
+    if (fileName.includes('..') || /[\\/]/.test(fileName)) {
+      throw new Error(`Invalid Excel file name: "${fileName}". It cannot contain ".." or path separators.`);
+    }
+    resolved = path.resolve(approvedDir, fileName);
+  }
+  const rel = path.relative(approvedDir, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Path traversal detected. The Excel file must be inside the approved test-data directory.');
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  if (ext !== '.xlsx' && ext !== '.xls') {
+    throw new Error(`Unsupported Excel extension "${ext}". Only .xlsx or .xls files are accepted.`);
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Excel file not found: ${resolved}`);
+  }
+  return resolved;
+}
+
+const rawArgs = process.argv.slice(2);
+const DRY_RUN = rawArgs.includes('--dry-run') || process.env.DRY_RUN === '1';
 const DRY_FAIL_INSTANCES = (process.env.DRY_FAIL_INSTANCES || '').split(/[,\s;|]+/).filter(Boolean).map(String);
+const positionalArgs = rawArgs.filter(a => a !== '--dry-run');
+const suiteName = positionalArgs[0];
+const excelFileName = positionalArgs[1] || process.env.TEST_DATA_EXCEL_PATH || process.env.FLOW_CONFIG_EXCEL || 'test-data.xlsx';
+
 if (!suiteName || suiteName.startsWith('--')) {
-  console.error('Usage: node scripts/runOrchestrator.js <suiteName> [--dry-run]');
+  console.error('Error: Flow name is required.');
+  showUsage();
   process.exit(1);
 }
 
-const cwd = path.resolve(__dirname, '..');
+let resolvedExcelPath;
+try {
+  resolvedExcelPath = resolveAndValidateExcel(excelFileName, approvedDataDir);
+} catch (e) {
+  console.error(`Error: ${e.message}`);
+  showUsage();
+  process.exit(1);
+}
 const REPORTS_DIR = path.resolve(cwd, 'reports');
 const patchScript = path.resolve(__dirname, 'patch-fs.js').replace(/\\/g, '/');
 
@@ -140,11 +187,15 @@ function normalizeDataRowId(dataRowId) {
     .join(',');
 }
 
-function readFlowConfig(excelPath) {
-  if (!fs.existsSync(excelPath)) {
-    throw new Error(`Excel file not found: ${excelPath}`);
-  }
-  const wb = xlsx.readFile(excelPath);
+function readFlowConfig(workbook, excelPath) {
+  const wb = workbook || (() => {
+    const p = excelPath || path.resolve(cwd, 'data', 'test-data.xlsx');
+    if (!fs.existsSync(p)) {
+      throw new Error(`Excel file not found: ${p}`);
+    }
+    const buffer = fs.readFileSync(p);
+    return xlsx.read(buffer, { type: 'buffer' });
+  })();
   const sheetName = wb.Sheets['FlowConfig'] ? 'FlowConfig' : Object.keys(wb.Sheets).find(s => s.toLowerCase() === 'flowconfig');
   if (!sheetName) {
     throw new Error(`No FlowConfig sheet found in ${excelPath}`);
@@ -524,7 +575,7 @@ function writeLastRunManifest(run, allResultFiles) {
   fs.writeFileSync(path.join(REPORTS_DIR, '.last-run.json'), JSON.stringify(manifest, null, 2), 'utf8');
 }
 
-function runSpec(file, childEnv, run, step, stepInstances, flowState) {
+function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, excelPath) {
   const requestedInstances = stepInstances.slice();
   let activeInstances = requestedInstances.slice();
   const stepStart = Date.now();
@@ -538,9 +589,9 @@ function runSpec(file, childEnv, run, step, stepInstances, flowState) {
     if (dataSheet === 'CRM' && step.customerType) {
       // CRM resolver currently supports a single instance per instance.
       const crmId = activeInstances.length === 1 ? Number(activeInstances[0]) : Number(activeInstances[0]);
-      stepDataPath = resolveCrmStep(step.customerType, crmId);
+      stepDataPath = resolveCrmStep(step.customerType, crmId, 'CRM', workbook, excelPath);
     } else {
-      stepDataPath = resolveFlowData(dataSheet, activeInstances.join(','), path.resolve(cwd, 'data', 'flow-step-data.json'));
+      stepDataPath = resolveFlowData(dataSheet, activeInstances.join(','), path.resolve(cwd, 'data', 'flow-step-data.json'), excelPath, workbook);
     }
   }
 
@@ -726,14 +777,22 @@ function cleanReports() {
 }
 
 function main() {
-  const excelPath = process.env.FLOW_CONFIG_EXCEL
-    ? path.resolve(cwd, process.env.FLOW_CONFIG_EXCEL)
-    : path.resolve(cwd, 'data', 'test-data.xlsx');
-  const config = readFlowConfig(excelPath);
+  const executionId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const startTimestamp = new Date().toISOString();
+
+  console.log(`[runOrchestrator] Flow name: ${suiteName}`);
+  console.log(`[runOrchestrator] Excel file name: ${excelFileName}`);
+  console.log(`[runOrchestrator] Resolved test-data path: ${resolvedExcelPath}`);
+  console.log(`[runOrchestrator] Execution ID: ${executionId}`);
+  console.log(`[runOrchestrator] Timestamp: ${startTimestamp}`);
+
+  const excelBuffer = fs.readFileSync(resolvedExcelPath);
+  const workbook = xlsx.read(excelBuffer, { type: 'buffer' });
+  const config = readFlowConfig(workbook, resolvedExcelPath);
   const steps = getFlowSteps(config, suiteName);
 
   if (steps.length === 0) {
-    console.error(`[runOrchestrator] No enabled steps found for flow "${suiteName}" in ${excelPath}`);
+    console.error(`[runOrchestrator] No enabled steps found for flow "${suiteName}" in ${resolvedExcelPath}`);
     process.exit(1);
   }
 
@@ -793,9 +852,10 @@ function main() {
       ...env,
       CIF_MOD_FLOW: suiteName,
       FLOW_NAME: suiteName,
-      SUITE_NAME: suiteName
+      SUITE_NAME: suiteName,
+      TEST_DATA_EXCEL_PATH: resolvedExcelPath
     };
-    const { stepResult, newFlowState } = runSpec(file, childEnv, run, step, stepInstances, flowState);
+    const { stepResult, newFlowState } = runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, resolvedExcelPath);
     flowState = newFlowState;
 
     const instanceResults = stepResult.instanceResults || {};

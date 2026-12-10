@@ -80,11 +80,37 @@ function normalizeRows(list: any[], defaults: Record<string, any> = {}): any[] {
 
 const xlsx = require('xlsx');
 
+const workbookCache = new Map<string, any>();
+
+function getTestDataExcelPath(): string {
+  return process.env.TEST_DATA_EXCEL_PATH
+    ? path.resolve(process.env.TEST_DATA_EXCEL_PATH)
+    : path.resolve(__dirname, '../../data/test-data.xlsx');
+}
+
+function getWorkbook(filePath: string): any | null {
+  if (workbookCache.has(filePath)) {
+    return workbookCache.get(filePath);
+  }
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const buffer = fs.readFileSync(filePath);
+    const wb = xlsx.read(buffer, { type: 'buffer' });
+    workbookCache.set(filePath, wb);
+    return wb;
+  } catch {
+    return null;
+  }
+}
+
+function getTestDataWorkbook(): any | null {
+  return getWorkbook(getTestDataExcelPath());
+}
+
 function loadSavingsFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['SavingsAccountData'];
     if (!ws) return null;
     // Read as an array of arrays so duplicate headers (Free Text/Free Code etc.) can be
@@ -126,9 +152,8 @@ function loadSavingsFromExcel(): any[] | null {
 
 function loadCurrentFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['CurrentAccountData'];
     if (!ws) return null;
     // Read the sheet as an array of arrays so duplicate headers can be disambiguated.
@@ -171,9 +196,8 @@ function loadCurrentFromExcel(): any[] | null {
 
 function loadTopUpDepositFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['topup_deposits'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -185,9 +209,8 @@ function loadTopUpDepositFromExcel(): any[] | null {
 
 function loadTermDepositsFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['term_deposits'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -199,9 +222,8 @@ function loadTermDepositsFromExcel(): any[] | null {
 
 function loadHpordmFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['HPORDM'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -239,9 +261,8 @@ const savingsModifyVerifyFallback = ((COMMON_DATA.accountVerification as any[]) 
 
 function loadStandingInstructionsFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['standinginstructions'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -253,9 +274,8 @@ function loadStandingInstructionsFromExcel(): any[] | null {
 
 function loadInventoryMaintenanceFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['inventorymaintainence'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -330,9 +350,8 @@ function buildTransferDebitsFromRows(rows: any[]): any[] {
 
 function loadTransferFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['TransferMaintenanceData'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -510,6 +529,63 @@ function normalizeTermDepositData(data: any): any {
   return data;
 }
 
+function camelCase(str: string): string {
+  return str
+    .replace(/[^\w\s]/g, ' ')
+    .split(/\s+/)
+    .map((word, index) =>
+      index === 0
+        ? word.toLowerCase()
+        : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+    )
+    .join('');
+}
+
+function parseSectionKey(key: string, section: string): string | null {
+  const lower = key.toLowerCase();
+  const sectionLower = section.toLowerCase();
+  const spacedSection = section.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  if (lower.startsWith(`${sectionLower}.`)) {
+    return key.slice(`${sectionLower}.`.length).trim();
+  }
+  if (lower.startsWith(`${sectionLower} `)) {
+    return camelCase(key.slice(`${sectionLower} `.length).trim());
+  }
+  if (lower.startsWith(`${spacedSection} `)) {
+    return camelCase(key.slice(`${spacedSection} `.length).trim());
+  }
+  return null;
+}
+
+function normalizeTopUpDepositData(data: any): any {
+  if (!data || typeof data !== 'object') return data;
+
+  const sections = [
+    'general',
+    'interestTax',
+    'scheme',
+    'renewalClosure',
+    'transaction',
+    'relatedParty',
+    'document',
+    'others',
+    'renewalDetails',
+  ];
+  for (const section of sections) {
+    let sectionData: any = data[section] && typeof data[section] === 'object' ? { ...data[section] } : {};
+    for (const [key, value] of Object.entries(data)) {
+      const subKey = parseSectionKey(key, section);
+      if (subKey && !(subKey in sectionData) && value !== '' && value !== null && value !== undefined) {
+        sectionData[subKey] = value;
+      }
+    }
+    if (Object.keys(sectionData).length > 0) {
+      data[section] = sectionData;
+    }
+  }
+  return data;
+}
+
 // Term deposit data.
 const termDepositExcel = loadTermDepositsFromExcel();
 const termDepositRows = loadSection(process.env.TERM_DEPOSIT_STEP_DATA, termDepositExcel ?? DEFAULT_TERM_DEPOSIT_DATA, 'termDepositTestData', {
@@ -529,7 +605,9 @@ export function getTermDepositScenario(flowName: string): any | undefined {
 // Top-up deposit data — the topup_deposits worksheet is the primary source.
 const topUpDepositExcel = loadTopUpDepositFromExcel();
 
-const rawTopUpDepositRows = loadSection(process.env.TOP_UP_DEPOSIT_STEP_DATA, topUpDepositExcel ?? DEFAULT_TOP_UP_DEPOSIT_DATA, 'topUpDepositTestData', {
+const topUpDepositStepData = process.env.TOP_UP_DEPOSIT_STEP_DATA || process.env.STEP_DATA;
+
+const rawTopUpDepositRows = loadSection(topUpDepositStepData, topUpDepositExcel ?? DEFAULT_TOP_UP_DEPOSIT_DATA, 'topUpDepositTestData', {
   flowName: 'topupdeposit',
   menuOption: 'HOAACTU',
   function: 'Add',
@@ -562,8 +640,37 @@ const topUpDepositRows = (() => {
   });
 })();
 
+for (const row of topUpDepositRows) {
+  if (row?.data) {
+    row.data = normalizeTopUpDepositData(row.data);
+  }
+}
+
+// If a verification spec runs after a creation spec in the same ordered flow,
+// it can pick up the newly created account ID from shared-state.json.
+function hydrateTopUpVerificationAccountId(rows: any[]) {
+  try {
+    const sharedStatePath = path.resolve(__dirname, '../../data/shared-state.json');
+    if (!fs.existsSync(sharedStatePath)) return;
+    const raw = fs.readFileSync(sharedStatePath, 'utf8');
+    const sharedState = raw ? JSON.parse(raw) : {};
+    const accounts = sharedState?.topUpDepositAccounts || {};
+    for (const row of rows) {
+      const data = row?.data;
+      if (!data || String(data.verificationAccountId || '').trim() !== '') continue;
+      const sharedKey = row.sharedKey || data.sharedKey || '';
+      const schemeCode = data.schemeCode || '';
+      data.verificationAccountId = accounts[sharedKey] || accounts[schemeCode] || '';
+    }
+  } catch {
+    // ignore shared-state read errors
+  }
+}
+hydrateTopUpVerificationAccountId(topUpDepositRows);
+
 export const TOP_UP_DEPOSIT_TEST_DATA = { topUpDepositTestData: topUpDepositRows };
 export const TOP_UP_DEPOSIT_DATA = topUpDepositRows[0]?.data ?? {};
+export const TOP_UP_DEPOSIT_INSTANCES = topUpDepositRows.map((r: any) => r.data ?? {});
 
 // Demand draft data.
 const demandDraftRows = loadSection(process.env.DD_STEP_DATA, DEFAULT_DEMAND_DRAFT_DATA, 'demandDraftTestData', {
@@ -581,9 +688,8 @@ export function getTopUpDepositScenario(flowName: string): any | undefined {
 
 function loadCollateralFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['collaterallodgement'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
@@ -651,9 +757,8 @@ export function getStandingInstructionScenario(functionOrName?: string): any | u
 
 function loadLienMaintenanceFromExcel(): any[] | null {
   try {
-    const excelPath = path.resolve(__dirname, '../../data/test-data.xlsx');
-    if (!fs.existsSync(excelPath)) return null;
-    const wb = xlsx.readFile(excelPath);
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
     const ws = wb.Sheets['lien_maintainence'];
     if (!ws) return null;
     const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];

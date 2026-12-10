@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import * as path from 'path';
+import * as fs from 'fs';
 import { AppConfig, TimeoutConfig } from './crmTestData';
 
 // =====================================================================
@@ -21,6 +22,35 @@ const RETAIL_EXCEL_PATH = path.resolve(
   'data',
   'testdata1.xlsx'
 );
+
+const workbookCache = new Map<string, any>();
+
+function getDefaultExcelPath(): string {
+  return process.env.TEST_DATA_EXCEL_PATH
+    ? path.resolve(process.env.TEST_DATA_EXCEL_PATH)
+    : EXCEL_PATH;
+}
+
+function getRetailExcelPath(): string {
+  return process.env.RETAIL_EXCEL_PATH
+    ? path.resolve(process.env.RETAIL_EXCEL_PATH)
+    : process.env.TEST_DATA_EXCEL_PATH
+    ? path.resolve(process.env.TEST_DATA_EXCEL_PATH)
+    : RETAIL_EXCEL_PATH;
+}
+
+function getWorkbook(filePath: string): any {
+  if (workbookCache.has(filePath)) {
+    return workbookCache.get(filePath);
+  }
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Workbook not found: ${filePath}`);
+  }
+  const buffer = fs.readFileSync(filePath);
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  workbookCache.set(filePath, workbook);
+  return workbook;
+}
 
 type RawExcelRow = Record<string, unknown>;
 
@@ -50,9 +80,9 @@ export interface RetailEndToEndExcelData {
 
 export function readSheet<T = Record<string, unknown>>(
   sheetName: string,
-  filePath = EXCEL_PATH
+  filePath = getDefaultExcelPath()
 ): T[] {
-  const workbook = XLSX.readFile(filePath);
+  const workbook = getWorkbook(filePath);
   const worksheet = workbook.Sheets[sheetName];
 
   if (!worksheet) {
@@ -144,7 +174,7 @@ function findInstanceColumn(
  */
 function readNormalizedInstanceRows(
   sheetName: string,
-  filePath = EXCEL_PATH
+  filePath = getDefaultExcelPath()
 ): NormalizedInstanceRow[] {
   const rawRows = readSheet<RawExcelRow>(sheetName, filePath);
   const normalizedRows: NormalizedInstanceRow[] = [];
@@ -226,7 +256,7 @@ function readNormalizedInstanceRows(
 function readMergedInstance(
   sheetName: string,
   instance = 1,
-  filePath = EXCEL_PATH
+  filePath = getDefaultExcelPath()
 ): Record<string, string> {
   const rows = readNormalizedInstanceRows(sheetName, filePath);
   const result: Record<string, string> = {};
@@ -257,7 +287,7 @@ function readMergedInstance(
 function readInstanceRows(
   sheetName: string,
   instance = 1,
-  filePath = EXCEL_PATH
+  filePath = getDefaultExcelPath()
 ): Record<string, string>[] {
   return readNormalizedInstanceRows(sheetName, filePath)
     .filter(row => row.instance === instance)
@@ -367,7 +397,7 @@ export function getExcelCheckerConfig(
 
 export function getExcelRetailEndToEndData(
   instance = 1,
-  filePath = RETAIL_EXCEL_PATH
+  filePath = getRetailExcelPath()
 ): RetailEndToEndExcelData {
   if (
     !Number.isInteger(instance) ||
@@ -469,7 +499,7 @@ export function getExcelRetailEndToEndData(
 
 export function getAllInstances(
   sheetName: string,
-  filePath = EXCEL_PATH
+  filePath = getDefaultExcelPath()
 ): number[] {
   const instances = new Set<number>();
 
@@ -483,7 +513,7 @@ export function getAllInstances(
 }
 
 export function getAllRetailInstances(
-  filePath = RETAIL_EXCEL_PATH
+  filePath = getRetailExcelPath()
 ): number[] {
   return getAllInstances('RetailCustomerData', filePath);
 }

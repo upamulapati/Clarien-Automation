@@ -2,8 +2,25 @@ const fs = require('fs');
 const path = require('path');
 const xlsx = require('xlsx');
 
-const EXCEL = path.resolve(__dirname, '../data/test-data.xlsx');
+const DEFAULT_EXCEL = path.resolve(__dirname, '../data/test-data.xlsx');
 const SHARED_STATE_FILE = path.resolve(__dirname, '../data/shared-state.json');
+
+function resolveExcelPath(providedPath) {
+  if (providedPath) return path.resolve(providedPath);
+  if (process.env.TEST_DATA_EXCEL_PATH) return path.resolve(process.env.TEST_DATA_EXCEL_PATH);
+  if (process.env.FLOW_CONFIG_EXCEL) return path.resolve(process.env.FLOW_CONFIG_EXCEL);
+  return DEFAULT_EXCEL;
+}
+
+function readWorkbook(excelPath, providedWorkbook) {
+  if (providedWorkbook) return providedWorkbook;
+  if (!fs.existsSync(excelPath)) {
+    throw new Error(`Workbook not found: ${excelPath}`);
+  }
+  const buffer = fs.readFileSync(excelPath);
+  const wb = xlsx.read(buffer, { type: 'buffer' });
+  return wb;
+}
 const ROW_KEYS = ['instance', 'flowName', 'name', 'sharedKey', 'menuOption', 'function', 'enabled'];
 
 function readSharedStateJson() {
@@ -228,17 +245,14 @@ function normalizeDates(ws, rows) {
  * @param {string} outputPath
  * @returns {string} outputPath
  */
-function resolve(dataSheet, dataRowId, outputPath) {
-  if (!fs.existsSync(EXCEL)) {
-    throw new Error(`Workbook not found: ${EXCEL}`);
-  }
-
-  const wb = xlsx.readFile(EXCEL);
+function resolve(dataSheet, dataRowId, outputPath, excelPath, workbook) {
+  const targetExcelPath = resolveExcelPath(excelPath);
+  const wb = readWorkbook(targetExcelPath, workbook);
   const actualSheet = wb.Sheets[dataSheet]
     ? dataSheet
     : Object.keys(wb.Sheets).find(s => s.toLowerCase() === String(dataSheet).toLowerCase());
   if (!actualSheet) {
-    throw new Error(`data/test-data.xlsx does not contain a "${dataSheet}" sheet`);
+    throw new Error(`${targetExcelPath} does not contain a "${dataSheet}" sheet`);
   }
   if (actualSheet !== dataSheet) {
     console.log(`[flowDataResolver] Using sheet "${actualSheet}" for requested "${dataSheet}"`);
@@ -318,14 +332,11 @@ function resolve(dataSheet, dataRowId, outputPath) {
  * @param {object} defaults  Defaults for flowName, menuOption, function, enabled
  * @returns {string} outputPath
  */
-function resolveProduct(sheet, flowName, outputPath, dataKey, defaults = {}) {
-  if (!fs.existsSync(EXCEL)) {
-    throw new Error(`Workbook not found: ${EXCEL}`);
-  }
-
-  const wb = xlsx.readFile(EXCEL);
+function resolveProduct(sheet, flowName, outputPath, dataKey, defaults = {}, excelPath, workbook) {
+  const targetExcelPath = resolveExcelPath(excelPath);
+  const wb = readWorkbook(targetExcelPath, workbook);
   if (!wb.Sheets[sheet]) {
-    throw new Error(`data/test-data.xlsx does not contain a "${sheet}" sheet`);
+    throw new Error(`${targetExcelPath} does not contain a "${sheet}" sheet`);
   }
 
   const ws = wb.Sheets[sheet];

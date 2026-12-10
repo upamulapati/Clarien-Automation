@@ -215,6 +215,10 @@ export class TermDepositPage extends AccountPage {
   }
 
   private async setDepositPeriodMonths(value: string) {
+    if (!value || String(value).trim() === '') {
+      console.log('setDepositPeriodMonths: empty value, skipping');
+      return;
+    }
     const res: any = await this.fillByLabel('Deposit Period Months', value).catch(() => false);
     if (res && res.ok) return;
     await this.setTextByIds(['depPerdMths', 'depPeriodMths', 'depositPeriodMonths', 'depPrdMth', 'depPrdMths', 'depMths'], value);
@@ -222,6 +226,10 @@ export class TermDepositPage extends AccountPage {
   }
 
   private async setDepositPeriodDays(value: string) {
+    if (!value || String(value).trim() === '') {
+      console.log('setDepositPeriodDays: empty value, skipping');
+      return;
+    }
     const res: any = await this.fillByLabel('Deposit Period Days', value).catch(() => false);
     if (res && res.ok) return;
     await this.setTextByIds(['depPerdDays', 'depPeriodDays', 'depositPeriodDays', 'depPrdDay', 'depPrdDays', 'depDays'], value);
@@ -495,6 +503,7 @@ export class TermDepositPage extends AccountPage {
     this.page.on('dialog', earlyDialogHandler);
 
     try {
+      const isTopUp = screenCode.toUpperCase().includes('TU');
       const goClicked = await this.clickGoButton();
       if (!goClicked) {
         console.log('Go button not found; modification may not proceed');
@@ -505,13 +514,17 @@ export class TermDepositPage extends AccountPage {
       await this.setNextPrintDate(nextPrintDate ?? undefined);
       await this.page.waitForTimeout(800);
 
-      await this.visitTab('Scheme');
-      await this.setDepositPeriodMonths(newMonths);
-      await this.setDepositPeriodDays(newDays);
-      await this.page.waitForTimeout(800);
+      if (isTopUp) {
+        console.log('Top-up deposit modification: skipping deposit period / Flow tab updates');
+      } else {
+        await this.visitTab('Scheme');
+        await this.setDepositPeriodMonths(newMonths);
+        await this.setDepositPeriodDays(newDays);
+        await this.page.waitForTimeout(800);
 
-      await this.visitTab('Flow');
-      await this.page.waitForTimeout(1000);
+        await this.visitTab('Flow');
+        await this.page.waitForTimeout(1000);
+      }
 
       await this.submitForm();
       await this.page.waitForTimeout(3000);

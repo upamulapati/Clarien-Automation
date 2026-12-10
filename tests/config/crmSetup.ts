@@ -82,8 +82,24 @@ export function setupDialogHandlers(page: Page, lastDialogMessages?: string[]) {
       const url = popup.url();
       console.log(`Global popup handler: ${url.substring(url.lastIndexOf('/') + 1).substring(0, 80)}`);
 
-      if (url.includes('excp_popup_screen')) {
-        console.log(`excp_popup_screen detected: ${url.substring(url.lastIndexOf('/') + 1).substring(0, 80)}`);
+      const popupTitle = (await popup.title().catch(() => '')) || '';
+      if (url.includes('excp_popup_screen') || /warning|exception/i.test(url) || /warning|exception/i.test(popupTitle)) {
+        console.log(`excp/warning popup detected: ${url.substring(url.lastIndexOf('/') + 1).substring(0, 80)}`);
+        try {
+          await popup.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+          const bodyText = await popup.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+          const cleanBody = bodyText.replace(/\s+/g, ' ').trim();
+          console.log(`excp/warning popup body: ${cleanBody.substring(0, 400)}`);
+
+          // Accept the popup if it has a standard confirmation button.
+          const acceptBtn = popup.locator('input[type="button"], input[type="submit"], button, a[onclick]')
+            .filter({ hasText: /^(OK|Accept|Continue|Close|Yes)$/i })
+            .first();
+          if (await acceptBtn.count().catch(() => 0) > 0) {
+            await acceptBtn.click({ timeout: 5000 }).catch(() => {});
+            console.log('Accepted excp/warning popup');
+          }
+        } catch (_) {}
       }
 
       popup.on('dialog', async (dialog) => {

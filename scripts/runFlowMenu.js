@@ -4,17 +4,18 @@ const xlsx = require('xlsx');
 const readline = require('readline');
 const { execSync } = require('child_process');
 
-const EXCEL = path.resolve(__dirname, '../data/test-data.xlsx');
 const categoryFilter = process.argv[2];
+const menuExcelFileName = process.argv[3] || path.basename(process.env.TEST_DATA_EXCEL_PATH || 'test-data.xlsx');
+const EXCEL = path.resolve(__dirname, '../data', menuExcelFileName);
 
 if (!fs.existsSync(EXCEL)) {
   console.error(`Workbook not found: ${EXCEL}`);
   process.exit(1);
 }
 
-const wb = xlsx.readFile(EXCEL);
+const wb = xlsx.read(fs.readFileSync(EXCEL), { type: 'buffer' });
 if (!wb.Sheets['FlowConfig']) {
-  console.error('data/test-data.xlsx does not contain a "FlowConfig" sheet');
+  console.error(`${EXCEL} does not contain a "FlowConfig" sheet`);
   process.exit(1);
 }
 
@@ -57,7 +58,7 @@ rl.question('Select a flow (number): ', (answer) => {
   console.log(`\nRunning flow: ${selected}\n`);
 
   const cwd = path.resolve(__dirname, '..');
-  execSync(`node scripts/runOrdered.js ${selected}`, { stdio: 'inherit', cwd });
+  execSync(`node scripts/runOrdered.js ${selected} "${menuExcelFileName}"`, { stdio: 'inherit', cwd });
 
   rl.close();
 });

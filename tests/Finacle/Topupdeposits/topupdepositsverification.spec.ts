@@ -2,15 +2,25 @@ import { test, expect } from '@playwright/test';
 import { TermDepositPage } from '../../pages/CoreBanking/TermDepositPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import { TOP_UP_DEPOSIT_DATA } from '../../config/testData';
+import { getTopUpDepositAccounts } from '../../helpers/sharedState';
 import { CREDENTIALS } from '../../../data/credentials';
 
 const USERNAME = CREDENTIALS.secondCredentials.username;
 const PASSWORD = CREDENTIALS.secondCredentials.password;
-const ACCOUNT_ID = String(TOP_UP_DEPOSIT_DATA.verificationAccountId ?? '');
+
+// Prefer the static config, but fall back to the account ID written to shared
+// state by the creation spec so the orchestrated creation -> verification flow
+// works without hard-coding a generated account ID.
+const sharedAccounts = getTopUpDepositAccounts();
+const accountFromState =
+  sharedAccounts[String(TOP_UP_DEPOSIT_DATA.schemeCode ?? '')] ||
+  sharedAccounts['topUpDepositData2'] ||
+  '';
+const ACCOUNT_ID = String(TOP_UP_DEPOSIT_DATA.verificationAccountId || accountFromState || '');
 console.log(`Verifying top-up deposit account: ${ACCOUNT_ID}`);
 
 if (!ACCOUNT_ID) {
-  throw new Error('verificationAccountId is not configured in the topup_deposits sheet');
+  throw new Error('verificationAccountId is not configured and no captured account was found in shared state');
 }
 
 test(`${TOP_UP_DEPOSIT_DATA.screens.verify} - verify top-up deposit account creation`, async ({ page }) => {
@@ -47,6 +57,9 @@ test(`${TOP_UP_DEPOSIT_DATA.screens.verify} - verify top-up deposit account crea
   await tdPage.visitTab('Flow');
   await tdPage.visitTab('Renewal');
   await tdPage.visitTab('Related Party');
+  await tdPage.visitTab('Document');
+  await tdPage.visitTab('Others');
+  await tdPage.visitTab('Transaction');
 
   console.log('Clicking Submit...');
   await tdPage.clickSubmit().catch(() => {});

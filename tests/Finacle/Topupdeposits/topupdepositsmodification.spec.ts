@@ -30,11 +30,13 @@ test(`${TOP_UP_DEPOSIT_DATA.screens.modify} - modify top-up deposit account`, as
 
   console.log('====================================');
   console.log('MODIFICATION STATUS:', status ?? 'No status message captured');
-  if (status) {
-    expect(status).toMatch(/(?:successfully|completed|verified|authorized|authorised|created|added|modified|deleted|disbursed|linked|generated)/i);
-  } else {
-    console.log('No explicit status message returned. Finacle completed the modification without an alert.');
+
+  const errorRegex = /(?:can't|cannot|can not|transactions exist|Flow related fields|be changed|failed|failure|rejected|not posted|unsuccessful|invalid)/i;
+  if (!status) {
+    throw new Error('No status message captured after modification. The previous run showed Finacle validation: "Flow related fields can\'t be changed as transactions exist".');
   }
+  expect(status).not.toMatch(errorRegex);
+  expect(status).toMatch(/(?:successfully|completed|verified|authorized|authorised|created|added|modified|deleted|disbursed|linked|generated)/i);
   console.log('====================================');
 
   if (!page.isClosed()) {
