@@ -1,12 +1,10 @@
 {
   "flows": {
-    "crmCIFRetail": {
+    "topupdeposit": {
       "activeInstances": [
-        "3"
+        "2"
       ],
-      "successfulInstances": [
-        "3"
-      ],
+      "successfulInstances": [],
       "instanceOutputs": {}
     }
   }
