@@ -9,6 +9,18 @@ export interface RetailLoanDisbursementData {
   disbursementAmount?: string;
   partial?: boolean;
   functionOption?: string;
+
+  // Additional disbursement detail fields (driven by retail_loans Excel columns)
+  valueDate?: string;
+  creditAccountNumber?: string;
+  rateCode?: string;
+  rate?: string;
+  transactionTreasuryRate?: string;
+  transactionId?: string;
+  partTranSrlNo?: string;
+  transactionDate?: string;
+  beneficiaryChargesApplicable?: string;
+  transactionRemarks?: string;
 }
 
 export class RetailLoanDisbursementPage extends AccountPage {
@@ -36,12 +48,37 @@ export class RetailLoanDisbursementPage extends AccountPage {
       return;
     }
 
-    // 3. Select by the radio's value (e.g. T for transfer).
-    const radio = finwFrame.locator('input[type="radio"][value="T" i], input[type="radio"][value="Transfer" i]').first();
-    if (await radio.count() > 0) {
-      await radio.check({ timeout: 10000 });
-      console.log(`Selected transaction type by value: ${type}`);
-      return;
+    // 3. Find the radio whose value or label matches the requested type.
+    const radios = finwFrame.locator('input[type="radio"]');
+    const radioCount = await radios.count();
+    for (let i = 0; i < radioCount; i++) {
+      const radio = radios.nth(i);
+      const value = (await radio.getAttribute('value').catch(() => '')) || '';
+      const radioId = await radio.getAttribute('id').catch(() => null);
+      let label = '';
+      if (radioId) {
+        label = (await finwFrame.locator(`label[for="${radioId}"]`).innerText().catch(() => '')).trim();
+      }
+      if (!label) {
+        label = (await radio.evaluate((el: any) => {
+          const parent = el.closest('label');
+          if (parent) return parent.innerText.trim();
+          const next = el.nextSibling;
+          return next ? next.textContent?.trim() || '' : '';
+        }).catch(() => '')).trim();
+      }
+      const text = (label || value).toLowerCase();
+      if (
+        text === typeLower ||
+        value.toLowerCase() === typeLower ||
+        label.toLowerCase() === typeLower ||
+        (typeLower === 'transfer' && (value.toLowerCase() === 't' || value.toLowerCase().startsWith('t'))) ||
+        (typeLower === 'cash' && value.toLowerCase() === 'c')
+      ) {
+        await radio.check({ timeout: 10000 });
+        console.log(`Selected transaction type by value/label: ${type} (${value || label})`);
+        return;
+      }
     }
 
     // 4. Last resort: DOM evaluate, matching exact label/value only.
@@ -125,6 +162,189 @@ export class RetailLoanDisbursementPage extends AccountPage {
     }
 
     return false;
+  }
+
+  private async fillOptionalText(label: string, value?: string): Promise<boolean> {
+    if (value === undefined || value === null || String(value).trim() === '') return false;
+    const ok = await this.fillByLabel(label, String(value));
+    if (!ok) {
+      console.log(`Could not fill '${label}' with '${value}'`);
+    }
+    return ok;
+  }
+
+  private async selectRadioByLabel(labelKeyword: string, optionKeyword: string): Promise<boolean> {
+    const finwFrame = this.getFinwFrame();
+    const optionLower = optionKeyword.toLowerCase().trim();
+    try {
+      const label = finwFrame.locator('td, label, th, div, span, legend').filter({ hasText: new RegExp(labelKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
+      if ((await label.count()) === 0) return false;
+      const container = finwFrame.locator('tr, div, fieldset').filter({ has: label }).first();
+      const radios = container.locator('input[type="radio"]');
+      const count = await radios.count();
+      for (let i = 0; i < count; i++) {
+        const radio = radios.nth(i);
+        const radioValue = (await radio.getAttribute('value').catch(() => '')) || '';
+        const radioId = await radio.getAttribute('id').catch(() => null);
+        let radioLabel = '';
+        if (radioId) {
+          const forLabel = finwFrame.locator(`label[for="${radioId}"]`).first();
+          if (await forLabel.count() > 0) {
+            radioLabel = (await forLabel.innerText().catch(() => '')).trim();
+          }
+        }
+        if (!radioLabel) {
+          radioLabel = (await radio.evaluate((el: any) => {
+            const parent = el.closest('label');
+            if (parent) return parent.innerText.trim();
+            const next = el.nextSibling;
+            return next ? next.textContent?.trim() || '' : '';
+          }).catch(() => '')).trim();
+        }
+        const text = (radioLabel || radioValue).toLowerCase();
+        if (
+          text.includes(optionLower) ||
+          text.startsWith(optionLower) ||
+          radioValue.toLowerCase() === optionLower ||
+          (optionLower === 'yes' && (text === 'yes' || text === 'y')) ||
+          (optionLower === 'no' && (text === 'no' || text === 'n'))
+        ) {
+          await radio.check({ timeout: 5000 }).catch(() => {});
+          await this.page.waitForTimeout(500);
+          console.log(`Selected radio '${labelKeyword}' = '${optionKeyword}'`);
+          return true;
+        }
+      }
+    } catch (e) {
+      console.log(`selectRadioByLabel '${labelKeyword}' = '${optionKeyword}' failed: ${e}`);
+    }
+    console.log(`Could not select radio '${labelKeyword}' = '${optionKeyword}'`);
+    return false;
+  }
+
+  private async selectOptionalRadio(label: string, value?: string): Promise<boolean> {
+    if (!value) return false;
+    const ok = await this.selectRadioByLabel(label, String(value));
+    if (!ok) console.log(`Could not select '${label}' = '${value}'`);
+    return ok;
+  }
+
+  private async fillByExactLabel(labelText: string, value: string): Promise<boolean> {
+    const finwFrame = this.getFinwFrame();
+    try {
+      const result = await finwFrame.evaluate(
+        ({ label, val }) => {
+          const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+          const labelNorm = normalize(label);
+
+          const isVisible = (el: Element) => {
+            const r = (el as HTMLElement).getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+
+          const hasInputInRow = (el: Element) => {
+            const row = el.closest('tr');
+            if (!row) return false;
+            return !!row.querySelector('input[type="text"], input[type="number"], input:not([type]), textarea');
+          };
+
+          const cells = Array.from(document.querySelectorAll('td, th, label, span, legend'));
+          const labelCell = cells.find(el => {
+            const t = normalize(el.textContent?.trim() || '');
+            return t && t === labelNorm && isVisible(el) && hasInputInRow(el);
+          });
+
+          if (!labelCell) return { ok: false, reason: `exact label not found: ${label}` };
+
+          const row = labelCell.closest('tr');
+          if (!row) return { ok: false, reason: 'no row for label' };
+
+          const setInput = (input: HTMLInputElement) => {
+            input.focus();
+            input.value = val;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            input.blur();
+          };
+
+          const isTextInput = (el: Element | null): el is HTMLInputElement => {
+            if (!el) return false;
+            const input = el as HTMLInputElement;
+            if (input.tagName === 'TEXTAREA') return true;
+            if (input.tagName !== 'INPUT') return false;
+            const t = input.type;
+            return t === 'text' || t === 'number' || (!t && input.getAttribute('type') === null);
+          };
+
+          const labelRect = (labelCell as HTMLElement).getBoundingClientRect();
+
+          // Try the sibling cell first (typical Finacle label + value layout).
+          let sibling = labelCell.nextElementSibling;
+          while (sibling) {
+            const input = isTextInput(sibling)
+              ? (sibling as HTMLInputElement)
+              : (sibling.querySelector('input[type="text"], input[type="number"], input:not([type]), textarea') as HTMLInputElement | null);
+            if (input) {
+              setInput(input);
+              return { ok: true, via: 'sibling' };
+            }
+            sibling = sibling.nextElementSibling;
+          }
+
+          // Fallback: first input in the same row that is positioned to the right of the label.
+          const inputs = Array.from(row.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) as HTMLInputElement[];
+          const candidate = inputs.find(el => {
+            const r = (el as HTMLElement).getBoundingClientRect();
+            return r.left > labelRect.right;
+          });
+          if (candidate) {
+            setInput(candidate);
+            return { ok: true, via: 'row' };
+          }
+
+          return { ok: false, reason: 'no input after exact label' };
+        },
+        { label: labelText, val: value }
+      );
+
+      console.log(`fillByExactLabel("${labelText}", "${value}"): ${JSON.stringify(result)}`);
+      return result.ok;
+    } catch (e) {
+      console.log(`fillByExactLabel "${labelText}" failed: ${e}`);
+      return false;
+    }
+  }
+
+  private async fillOptionalExactText(label: string, value?: string): Promise<boolean> {
+    if (value === undefined || value === null || String(value).trim() === '') return false;
+    const ok = await this.fillByExactLabel(label, String(value));
+    if (!ok) console.log(`Could not exact-fill '${label}' with '${value}'`);
+    return ok;
+  }
+
+  private async fillRateCode(rateCode?: string): Promise<boolean> {
+    if (!rateCode) return false;
+    console.log(`Filling Rate Code lookup: ${rateCode}`);
+    if (await this.selectLookupFirstOption('Rate Code', String(rateCode))) {
+      console.log(`Selected Rate Code via lookup: ${rateCode}`);
+      return true;
+    }
+    console.log(`Lookup not available for Rate Code; falling back to direct fill`);
+    return this.fillOptionalExactText('Rate Code', rateCode);
+  }
+
+  private async fillDisbursementDetails(data: RetailLoanDisbursementData): Promise<void> {
+    console.log('Filling optional disbursement detail fields if configured...');
+    await this.fillOptionalText('Value Date', data.valueDate);
+    await this.fillOptionalText('Transaction Date', data.transactionDate);
+    await this.fillOptionalText('Credit A/c No', data.creditAccountNumber);
+    await this.fillRateCode(data.rateCode);
+    await this.fillOptionalExactText('Rate', data.rate);
+    await this.fillOptionalExactText('Transaction Treasury Rate', data.transactionTreasuryRate);
+    await this.fillOptionalText('Transaction ID', data.transactionId);
+    await this.fillOptionalText('Part Tran. Srl No', data.partTranSrlNo);
+    await this.fillOptionalText('Transaction Remarks', data.transactionRemarks);
+    await this.selectOptionalRadio('Beneficiary Charges Applicable', data.beneficiaryChargesApplicable);
   }
 
   private async clickGoButton() {
@@ -499,6 +719,8 @@ export class RetailLoanDisbursementPage extends AccountPage {
       console.log('Mode of disbursement not selected; dumping FINW controls');
       await this.dumpFinwElements('selectModeOfDisbursement');
     }
+
+    await this.fillDisbursementDetails(data);
 
     console.log('Clicking Accept before submit...');
     await this.clickAccept();

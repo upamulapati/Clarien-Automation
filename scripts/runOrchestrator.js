@@ -128,6 +128,19 @@ function resetSuiteSharedState(suite) {
   for (const k of txKeys) {
     delete state[k];
   }
+
+  // Top-level keys that are commonly used as fallbacks by legacy specs. When
+  // a run starts for a suite, these must be refreshed from that run so stale
+  // values from earlier executions are not picked up.
+  const suiteLegacyKeys = {
+    retailloan: ['loanCifId', 'loanAccountId', 'loanAccountNumber'],
+  };
+  if (suite && suiteLegacyKeys[suite]) {
+    for (const k of suiteLegacyKeys[suite]) {
+      delete state[k];
+    }
+  }
+
   if (suite) {
     state[suite] = { instances: {} };
   }

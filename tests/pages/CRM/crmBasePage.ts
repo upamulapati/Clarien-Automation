@@ -3794,7 +3794,7 @@ export class CrmBasePage {
     }, { labels, value }).catch(() => false);
   }
 
-  protected async fillOtherBankRecord(frame: any, rec: any, meta: any): Promise<void> {
+  protected async fillOtherBankRecord(frame: any, rec: any, meta: any, endToEnd?: any): Promise<void> {
     const bankName = rec.bankName || rec.bank || '';
     const branchName = rec.branchName || rec.branch || '';
     if (bankName || branchName) {

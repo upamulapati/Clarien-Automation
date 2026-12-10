@@ -39,6 +39,9 @@ test('HACMLA - delete related party from retail loan account', async ({ page }) 
   console.log('Searching for HACMLA...');
   const menuOption = STEP['menuOption'];
   if (!menuOption) throw new Error('menuOption is required in the Excel sheet');
+  const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
+  // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+  await retailLoanAccountPage.ensureSolContext(SOL_ID, menuOption);
   await retailLoanAccountPage.searchMenu(menuOption);
   await page.waitForTimeout(3000);
 

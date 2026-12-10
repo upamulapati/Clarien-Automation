@@ -139,6 +139,9 @@ async function modifyLoanAccount(
   // Step 2: Type menu option "HACMLA" in finacle.
   console.log('Searching for HACMLA...');
   const menuOption = (STEP['menuOption'] as string) || 'HACMLA';
+  const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
+  // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+  await loanPage.ensureSolContext(SOL_ID, menuOption);
   await loanPage.searchMenu(menuOption);
   await page.waitForTimeout(3000);
 

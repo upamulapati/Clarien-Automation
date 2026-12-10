@@ -38,6 +38,11 @@ test('HLARA - rescheduling for retail loan', async ({ page }) => {
     // Step 2: Type menu option "HLARA" in finacle
     console.log('Searching for HLARA...');
     const menuOption = (STEP['menuOption'] as string) || 'HLARA';
+    const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
+
+    // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
+    await loanPage.ensureSolContext(SOL_ID, menuOption);
+
     await loanPage.searchMenu(menuOption);
     await page.waitForTimeout(3000);
 

@@ -817,11 +817,11 @@ export class AccountPage {
   // supports future Free Text/Free Code 3, 4, ... without code changes.
   public async fillDynamicFreeFields(data: any, scope: 'Document' | 'MIS'): Promise<void> {
     const textPattern = scope === 'MIS'
-      ? /^(?:MIS\s+)?Free Text\s+(\d+)$/i
-      : /^Document\s+Free Text\s+(\d+)$/i;
+      ? /^(?:MIS(?:\s+Codes?)?\s+)?Free Text\s+(\d+)$/i
+      : /^(?:Document\s+)?Free Text\s+(\d+)$/i;
     const codePattern = scope === 'MIS'
-      ? /^(?:MIS\s+)?Free Code\s+(\d+)$/i
-      : /^Document\s+Free Code\s+(\d+)$/i;
+      ? /^(?:MIS(?:\s+Codes?)?\s+)?Free Code\s+(\d+)$/i
+      : /^(?:Document\s+)?Free Code\s+(\d+)$/i;
 
     const matched: { key: string; num: number; type: 'text' | 'code' }[] = [];
     for (const key of Object.keys(data || {})) {
@@ -938,10 +938,19 @@ export class AccountPage {
 
   async enterTemporaryAccountId(accountId: string) {
     try {
-      await this.tempForacid.fill(accountId);
-      await this.tempForacid.press('Tab');
-      await this.page.waitForTimeout(2000);
-      console.log(`Entered temporary account ID: ${accountId}`);
+      const finwFrame = this.getFinwFrame();
+      const candidates = ['#tempForacid', '#foracid', '#acctId', '#acctNum', '#acctNo', '#accountId', '#accountNumber'];
+      for (const sel of candidates) {
+        const field = finwFrame.locator(sel);
+        if ((await field.count()) > 0 && (await field.first().isVisible().catch(() => false))) {
+          await field.first().fill(accountId);
+          await field.first().press('Tab');
+          await this.page.waitForTimeout(2000);
+          console.log(`Entered temporary account ID in ${sel}: ${accountId}`);
+          return;
+        }
+      }
+      console.log(`Could not enter temporary account ID: no visible candidate field found for ${accountId}`);
     } catch (e) {
       console.log(`Could not enter temporary account ID, skipping: ${e}`);
     }
@@ -8153,6 +8162,26 @@ export class AccountPage {
     }
   }
 
+  // Enters the Designation Code in the related party row and presses Tab so the
+  // description auto-populates.
+  async setRelatedPartyDesignationCode(value: string) {
+    try {
+      const rpFrame = await this.getRelatedPartyFrame(this.getFinwFrame());
+      const token = String(value).split('-')[0].trim();
+      const designInput = rpFrame.locator(
+        '#desigCode, input[name="relatedpartydetails.desigCode"], #desgCode, #designationCode, input[name="desigCode"], input[name="designationCode"]'
+      ).first();
+      await designInput.waitFor({ state: 'visible', timeout: 10000 });
+      await designInput.fill(token);
+      await designInput.press('Tab');
+      await this.page.waitForTimeout(1500);
+      const desc = await designInput.inputValue().catch(() => '');
+      console.log(`Set Designation Code to '${token}' (value: ${desc})`);
+    } catch (e) {
+      console.log(`Could not set Designation Code '${value}', skipping: ${e}`);
+    }
+  }
+
   // Adds one or more related parties (joint holders) to an existing savings
   // account via HACM Modify. Skips duplicate CIFs and uses the relation type
   // and code from test data, defaulting to Joint Holder / 999.
@@ -8514,6 +8543,24 @@ export class AccountPage {
   // Navigates to a loan tab by its visible label (with optional anchor id and content verification).
   async visitLoanTab(label: string, idFallback?: string, verificationLabel?: string) {
     await this.clickTab(label, idFallback, verificationLabel);
+    if (idFallback) {
+      try {
+        const finwFrame = this.getFinwFrame();
+        const clickedById = await finwFrame.evaluate((id: string) => {
+          const el = document.getElementById(id);
+          if (!el) return false;
+          (el as HTMLElement).click();
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          return true;
+        }, idFallback).catch(() => false);
+        if (clickedById) {
+          await this.page.waitForTimeout(2500);
+          console.log(`Clicked tab by id #${idFallback}`);
+        }
+      } catch (e) {
+        console.log(`Could not click tab by id #${idFallback}: ${e}`);
+      }
+    }
     const currentUrl = this.getFinwFrame().url();
     if (currentUrl && /otherdetails/i.test(currentUrl)) {
       this.hacmMainUrl = currentUrl;
@@ -8886,6 +8933,94 @@ export class AccountPage {
     }
   }
 
+  // Fills the Statement Frequency group fields on the General tab. Values are
+  // applied to the selects/inputs in the row that contains the "Statement
+  // Frequency" label, in document order.
+  async fillStatementFrequencyGroup(data: {
+    frequency?: string;
+    week?: string;
+    day?: string;
+    startDate?: string;
+    holidayStatus?: string;
+    calendarBase?: string;
+  }) {
+    const finwFrame = this.getFinwFrame();
+    const queue = [
+      data.frequency,
+      data.week,
+      data.day,
+      data.startDate,
+      data.holidayStatus,
+      data.calendarBase,
+    ].map((v) => (v === undefined || v === null ? '' : String(v).trim()));
+    if (queue.every((v) => !v)) return;
+
+    try {
+      const result = await finwFrame.evaluate((values: string[]) => {
+        const cells = Array.from(document.querySelectorAll('td, th, label')) as HTMLElement[];
+        let labelCell: HTMLElement | null = null;
+        for (const cell of cells) {
+          const text = (cell.textContent || '').trim();
+          if (/^Statement Frequency/i.test(text) && !/A\/c\.?\s*Statement/i.test(text)) {
+            labelCell = cell;
+            break;
+          }
+        }
+        if (!labelCell) return 'label not found';
+
+        const row = labelCell.closest('tr, tbody, table') as HTMLElement | null;
+        if (!row) return 'row not found';
+
+        const controls = Array.from(row.querySelectorAll('select, input[type="text"], input:not([type="hidden"])')) as HTMLElement[];
+        const applied: string[] = [];
+        let valueIdx = 0;
+
+        for (const ctrl of controls) {
+          if ((ctrl as HTMLInputElement | HTMLSelectElement).disabled) continue;
+          let value = '';
+          while (valueIdx < values.length && !value) {
+            value = values[valueIdx];
+            valueIdx++;
+          }
+          if (!value) continue;
+
+          if (ctrl.tagName === 'SELECT') {
+            const sel = ctrl as HTMLSelectElement;
+            const target = value.toLowerCase();
+            const token = value.split(/[^a-zA-Z0-9]+/)[0]?.toLowerCase() || target;
+            let chosen: HTMLOptionElement | undefined;
+            for (const opt of Array.from(sel.options)) {
+              const t = opt.text.toLowerCase();
+              if (t === target || t.includes(target) || opt.value.toLowerCase() === target || opt.value.toLowerCase() === token || t.includes(token)) {
+                chosen = opt;
+                break;
+              }
+            }
+            if (chosen) {
+              sel.value = chosen.value;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+              applied.push(`${ctrl.id || sel.name || 'select'}=${chosen.text}`);
+            } else {
+              applied.push(`${ctrl.id || sel.name || 'select'}:no-match`);
+              valueIdx--; // try next control with same value if not matched
+            }
+          } else if (ctrl.tagName === 'INPUT') {
+            const inp = ctrl as HTMLInputElement;
+            inp.focus();
+            inp.value = value;
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            applied.push(`${inp.id || inp.name || 'input'}=${value}`);
+          }
+        }
+        return applied.join('; ');
+      }, queue);
+      console.log('fillStatementFrequencyGroup result:', result);
+    } catch (e) {
+      console.log('Could not fill Statement Frequency group:', e);
+    }
+  }
+
   // Step 5: Loan details - loan amount, loan period (months), operative a/c id.
   async fillLoanDetails(data: { loanAmount: string; loanPeriodMonths: string; operativeAccountId: string }) {
     await this.setTextByCandidates(
@@ -8902,9 +9037,9 @@ export class AccountPage {
       'Loan period (days)'
     );
     await this.setTextByCandidates(
-      ['operacct', 'operativeAcctId', 'operAcctId', 'opAcctId', 'repayAcctId'],
+      ['operacct', 'operativeAcctId', 'operAcctId', 'opAcctId', 'repayAcctId', 'operativeAccountId', 'repaymentAccountId', 'loanRepayAccountId', 'operatingAccountId', 'debitAccountId', 'repayAcId'],
       data.operativeAccountId, 'Operative a/c id'
-    );
+    ) || await this.setFieldValueByLabel('Operative A/c ID', data.operativeAccountId) || await this.setFieldValueByLabel('Operative A/c Id', data.operativeAccountId);
   }
 
   async setLoanPeriodMonths(months: string) {
@@ -9049,6 +9184,113 @@ export class AccountPage {
       await this.clickOkButton();
     }
     await this.page.waitForTimeout(2000);
+  }
+
+  // Step 12b: Extra Payment Schedule - fills the prepayment/frequency fields.
+  // Uses the exact control IDs supplied for the live UI and reads values from the
+  // Excel-driven STEP object (prefixed "Extra Payment Schedule ..." keys first).
+  async fillExtraPaymentSchedule(data: any) {
+    if (!data) return;
+
+    const val = (key: string) => {
+      const prefixed = `Extra Payment Schedule ${key}`;
+      return data[prefixed] !== undefined ? data[prefixed] : data[key];
+    };
+
+    const finwFrame = this.getFinwFrame();
+
+    const isPlaceholder = (v: string) => ['', 'week', 'day', 'holiday', 'select'].includes(v.toLowerCase());
+
+    const setSelect = async (id: string, value: any, label: string) => {
+      if (value == null) return;
+      const v = String(value).trim();
+      if (isPlaceholder(v)) {
+        console.log(`Extra Payment Schedule - ${label}: "${v}" => skipped (placeholder)`);
+        return;
+      }
+      const result = await finwFrame.evaluate(({ elId, val }) => {
+        const firstToken = (s: string) => (s.split(/[^a-zA-Z0-9]+/)[0] || '').toLowerCase();
+        const sel = document.querySelector(`#${elId}`) as HTMLSelectElement | null;
+        if (!sel) return { ok: false, reason: `select ${elId} not found` };
+        const vlower = val.toLowerCase();
+        const vtoken = firstToken(val);
+        const valHasDash = /[a-z]\s*-\s*/i.test(val);
+        const options = Array.from(sel.options) as HTMLOptionElement[];
+        const option =
+          options.find((o) => o.text.toLowerCase() === vlower) ||
+          options.find((o) => o.value.toLowerCase() === vlower) ||
+          options.find((o) => firstToken(o.text) === vtoken) ||
+          options.find((o) => o.text.toLowerCase().startsWith(vlower + ' -')) ||
+          options.find((o) => o.text.toLowerCase().startsWith(vlower)) ||
+          options.find((o) => {
+            const t = o.text.toLowerCase();
+            const optHasDash = /[a-z]\s*-\s*/.test(t);
+            // Avoid matching a single-letter code option like "W - Weekly" when the value is a plain word like "Week".
+            if (!valHasDash && optHasDash) return false;
+            return t.includes(vlower);
+          });
+        if (!option) return { ok: false, reason: 'option not found', options: options.map((o) => o.text) };
+        sel.value = option.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true, set: option.text, value: option.value };
+      }, { elId: id, val: v });
+      console.log(`Extra Payment Schedule - ${label}: "${v}" => ${JSON.stringify(result)}`);
+    };
+
+    const setInput = async (id: string, value: any, isDate: boolean, label: string) => {
+      if (value == null) return;
+      const v = String(value).trim();
+      if (v === '') return;
+      const locator = finwFrame.locator(`#${id}`);
+      try {
+        await locator.fill(v);
+        if (isDate && id.endsWith('_ui')) {
+          const baseId = id.replace('_ui', '');
+          await finwFrame.evaluate(({ base, val }) => {
+            const hidden = document.querySelector(`input[id="${base}"], input[name="${base}"]`) as HTMLInputElement | null;
+            if (hidden) {
+              hidden.value = val;
+              hidden.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }, { base: baseId, val: v });
+        }
+        console.log(`Extra Payment Schedule - ${label}: "${v}" => { ok: true, type: '${isDate ? 'date' : 'text'}' }`);
+      } catch {
+        const result = await finwFrame.evaluate(({ elId, val, date }) => {
+          const input = document.querySelector(`#${elId}`) as HTMLInputElement | null;
+          if (!input) return { ok: false, reason: `input ${elId} not found` };
+          input.value = val;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.dispatchEvent(new Event('blur', { bubbles: true }));
+          if (date && elId.endsWith('_ui')) {
+            const baseId = elId.replace('_ui', '');
+            const hidden = document.querySelector(`input[id="${baseId}"], input[name="${baseId}"]`) as HTMLInputElement | null;
+            if (hidden) { hidden.value = val; hidden.dispatchEvent(new Event('change', { bubbles: true })); }
+          }
+          return { ok: true, value: val, type: date ? 'date' : 'text' };
+        }, { elId: id, val: v, date: isDate });
+        console.log(`Extra Payment Schedule - ${label}: "${v}" => ${JSON.stringify(result)} (fallback)`);
+      }
+    };
+
+    await setInput('flowStartDate_ui', val('Installment Start Date'), true, 'Installment Start Date');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiFreqType', val('Installment Frequency Type'), 'Installment Frequency');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiFreqWeek', val('Installment Frequency Week'), 'Week');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiFreqWkDay', val('Installment Frequency Day'), 'Day');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiFreqStartDate', val('Installment Frequency Start Date'), 'Start Date');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiHldyStatus', val('Installment Frequency Holiday Status'), 'Holiday Status');
+    await this.page.waitForTimeout(500);
+    await setSelect('eiFreqCalBase', val('Installment Frequency Calendar Base'), 'Calendar Base');
+    await this.page.waitForTimeout(500);
+    await setInput('numInstl', val('No. of Installments'), false, 'No. of Installments');
+    await this.page.waitForTimeout(1500);
+    await setInput('flowAmt', val('Prepayment Amt.') ?? val('Prepayment Amt'), false, 'Prepayment Amt.');
   }
 
   // Step 13: Account limits - expiry date, document date (today), drawing power
