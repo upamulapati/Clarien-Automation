@@ -1,4 +1,6 @@
 import { Frame, Page } from '@playwright/test';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   saveTopUpDepositAccount,
   saveTopUpDepositAccounts,
@@ -76,8 +78,8 @@ const INTEREST_TAX_FIELDS: UiField[] = [
 const SCHEME_TAB_FIELDS: UiField[] = [
   { key: 'openingMode', label: 'Opening Mode', type: 'dropdown' },
   { key: 'valueDate', label: 'Value Date', type: 'date' },
-  { key: 'instalmentBasis', label: 'Instalment Basis', type: 'dropdown' },
-  { key: 'instalmentAmtAsPcntOfIda', label: 'Instalment Amt. as Pcnt. of IDA', type: 'percent' },
+  { key: 'instalmentBasis', label: 'Installment Basis', type: 'radio' },
+  { key: 'instalmentAmtAsPcntOfIda', label: 'Installment Amt. as Pcnt. of IDA', type: 'percent' },
   { key: 'maturityDate', label: 'Maturity Date', type: 'date' },
   { key: 'breakDepositInMultiplesOf', label: 'Break Deposit in Multiples Of', type: 'currency' },
   { key: 'maturityValue', label: 'Maturity Value', type: 'currency' },
@@ -202,7 +204,9 @@ export class TopUpDepositPage extends TermDepositPage {
     console.log(`\n===== Creating top-up deposit: ${schemeCode} =====`);
     await this.topUpCloseExtraPopups();
     await this.selectCoreServer();
-    await this.searchMenu(data.screens?.create ?? data.menuOption ?? 'HOAACTU');
+
+    const targetMenu = data.screens?.create ?? data.menuOption ?? 'HOAACTU';
+    await this.ensureSolContext(data.solId, targetMenu);
     await this.page.waitForTimeout(5000);
 
     await this.waitForHeaderInputs();
@@ -316,6 +320,173 @@ export class TopUpDepositPage extends TermDepositPage {
     return finwFrame;
   }
 
+  private async isTopUpFunctionSelected(finwFrame: Frame, value: string): Promise<boolean> {
+    const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+    const normalizedValue = value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+    // Some top-up screens (e.g. HOAACMTU) display the Function as a read-only
+    // label such as 'MODIFY' instead of a <select>.
+    const functionRowPattern = new RegExp(`function[\\s:=\\-]*${normalizedValue}`, 'i');
+    const topUpScreen = /Top\s*Up\s*Deposits/i.test(bodyText);
+    if (functionRowPattern.test(bodyText) && topUpScreen) {
+      return true;
+    }
+
+    // Dedicated verify/inquiry screens may not have a Function label; just
+    // confirm we are on a Top-up screen and the action word is present.
+    if (topUpScreen && new RegExp(`\\b${normalizedValue}\\w*\\b`, 'i').test(bodyText)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private async ensureCoreServerSelected() {
+    const appSelect = this.loginFrame.locator('#appSelect');
+    try {
+      const value = await appSelect.inputValue({ timeout: 5000 }).catch(() => '');
+      const selectedLabel = await appSelect.locator('option[selected]').innerText({ timeout: 5000 }).catch(() => value);
+      if (value === 'CoreServer' || selectedLabel.trim() === 'CoreServer') {
+        console.log('CoreServer already selected; skipping solution change');
+        await this.page.waitForTimeout(2000);
+        return;
+      }
+    } catch {
+      // Fall through to selection if we cannot read the current value.
+    }
+
+    console.log('Selecting CoreServer solution...');
+    try {
+      await appSelect.selectOption('CoreServer', { timeout: 10000 });
+    } catch (e) {
+      console.log(`selectOption failed (${e instanceof Error ? e.message : String(e)}); using JS fallback`);
+      await appSelect.evaluate((sel: HTMLSelectElement) => {
+        const opt = Array.from(sel.options).find(o => o.text === 'CoreServer' || o.value === 'CoreServer');
+        if (opt) {
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+    }
+
+    // Give the solution switch enough time to settle and the FINW frame to reload.
+    await this.page.waitForTimeout(5000);
+    const finwFrame = this.page.frame({ name: 'FINW' });
+    if (finwFrame) {
+      for (let i = 0; i < 30; i++) {
+        const url = finwFrame.url();
+        if (url && !/about:blank/i.test(url)) {
+          console.log(`FINW frame ready after solution change: ${url}`);
+          break;
+        }
+        await this.page.waitForTimeout(500);
+      }
+    }
+    await this.page.waitForTimeout(2000);
+  }
+
+  private async searchTopUpMenu(screenCode: string): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        // Close any open background menu.
+        const exitLink = this.page.locator('a:has-text("Exit Background"), a:has-text("Exit Background Menu")').first();
+        if (await exitLink.count() > 0 && await exitLink.isVisible().catch(() => false)) {
+          await exitLink.click({ force: true, timeout: 5000 }).catch(() => {});
+          await this.page.waitForTimeout(2000);
+        }
+
+        const menuInput = this.loginFrame.locator('#menuSelect');
+        const inputCount = await menuInput.count().catch(() => 0);
+        if (inputCount === 0) {
+          console.log(`menuSelect input not found on attempt ${attempt + 1}; waiting...`);
+          await this.page.waitForTimeout(3000);
+          continue;
+        }
+
+        // Use JavaScript to fill/submit the menu search so we do not depend on
+        // Playwright's actionability checks (which can hang if an overlay is shown).
+        await menuInput.evaluate((el: any, value: string) => {
+          const input = el as HTMLInputElement;
+          input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+          input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+          input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+          if (input.form) {
+            input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          }
+        }, screenCode);
+
+        await this.page.waitForTimeout(3000);
+
+        // Some Finacle screens require an explicit Go click after entering the menu code.
+        const goBtn = this.loginFrame.locator('input[type="button"][value="Go" i], input[type="submit"][value="Go" i], button:has-text("Go")').first();
+        if (await goBtn.count() > 0 && await goBtn.isVisible().catch(() => false)) {
+          await goBtn.evaluate((el: any) => (el as HTMLElement).click());
+          console.log(`Clicked Go button for menu search`);
+        }
+
+        await this.page.waitForTimeout(5000);
+
+        const finwFrame = this.page.frame({ name: 'FINW' });
+        if (finwFrame) {
+          const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+          if (/Top\s*Up\s*Deposits|A\/c\.\s*Open\s*(Modification|Verification)|Open\s*Top\s*Up/i.test(bodyText)) {
+            console.log(`Top-up screen '${screenCode}' loaded (attempt ${attempt + 1})`);
+            return;
+          }
+          if (/unable\s*to\s*load\s*menu|menu\s*not\s*available|error/i.test(bodyText)) {
+            console.log(`Menu load issue detected for '${screenCode}', retrying after delay...`);
+            await this.page.waitForTimeout(5000);
+            continue;
+          }
+        }
+        console.log(`Top-up screen '${screenCode}' not detected after search, retrying...`);
+        await this.page.waitForTimeout(3000);
+      } catch (e) {
+        console.log(`searchTopUpMenu attempt ${attempt + 1} error: ${e instanceof Error ? e.message : String(e)}`);
+        await this.page.waitForTimeout(3000);
+      }
+    }
+    throw new Error(`Failed to load top-up screen '${screenCode}' after multiple attempts`);
+  }
+
+  private async selectTopUpFunction(finwFrame: Frame, value: string): Promise<void> {
+    // If a function dropdown is present, use the shared helper.
+    const dropdownSelected = await this.selectFunction(value).catch(() => false);
+    if (dropdownSelected) {
+      console.log(`Selected '${value}' function from dropdown`);
+      return;
+    }
+
+    if (await this.isTopUpFunctionSelected(finwFrame, value)) {
+      console.log(`Function '${value}' is already displayed/selected on the top-up deposit screen`);
+      return;
+    }
+
+    const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+    throw new Error(
+      `Could not select or confirm '${value}' function/screen for top-up deposit. Body text: ${bodyText.slice(0, 300)}`
+    );
+  }
+
+  private async enterTopUpAccountId(finwFrame: Frame, accountId: string): Promise<void> {
+    // Prefer label-based filling because the account ID field on the top-up
+    // modification screen often has no reliable id.
+    const byLabel = await this.fillByLabel('A/c. ID', accountId).catch(() => false);
+    if (byLabel) {
+      const input = finwFrame.locator('input[type="text"]:visible').first();
+      await input.press('Tab').catch(() => {});
+      await this.page.waitForTimeout(2000);
+      console.log(`Entered top-up account ID by label: ${accountId}`);
+      return;
+    }
+
+    await this.enterHacmAccountId(accountId);
+    console.log(`Entered top-up account ID via enterHacmAccountId fallback: ${accountId}`);
+  }
+
   private async waitForHeaderInputs() {
     for (let i = 0; i < 20; i++) {
       const finwFrame = this.page.frame({ name: 'FINW' });
@@ -384,17 +555,68 @@ export class TopUpDepositPage extends TermDepositPage {
     }
   }
 
-  private async topUpVisitTab(finwFrame: Frame, label: string) {
+  private async topUpVisitTab(finwFrame: Frame, label: string, verificationLabel?: string | string[]) {
     await this.capturePreActionEvidence(`Before tab: ${label}`).catch(() => {});
-    const tab = finwFrame.locator(`a:has-text("${label}")`).first();
-    if (await tab.count() > 0) {
-      await tab.click();
-      await this.page.waitForTimeout(2500);
-      console.log(`Navigated to tab: ${label}`);
+    const labels = verificationLabel ? (Array.isArray(verificationLabel) ? verificationLabel : [verificationLabel]) : [];
+    const primaryLabel = labels[0];
+
+    // Top-up modify tabs are switched by calling the fkmResourceOn* JS functions
+    // exposed by Finacle. This is more reliable than clicking the visible tab.
+    const fkmFn = this.getTopUpTabFunction(label);
+    if (fkmFn) {
+      const invoked = await finwFrame.evaluate((fnName) => {
+        const fn = (window as any)[fnName];
+        if (typeof fn === 'function') {
+          fn();
+          return true;
+        }
+        return false;
+      }, fkmFn).catch(() => false);
+      if (invoked) {
+        console.log(`Invoked ${fkmFn} for tab '${label}'`);
+      }
+      const afterUrl = await finwFrame.evaluate(() => window.location.href).catch(() => 'unknown');
+      console.log(`FINW URL after ${fkmFn}: ${afterUrl}`);
     } else {
-      console.log(`Tab '${label}' not found — may already be active`);
+      // Fallback to visible tab click if the function mapping is unknown.
+      await this.clickTab(label, undefined, primaryLabel).catch((e) =>
+        console.log(`clickTab for '${label}' warning: ${e instanceof Error ? e.message : String(e)}`)
+      );
+    }
+
+    await this.page.waitForTimeout(2000);
+    if (labels.length > 0) {
+      finwFrame = this.getFrame();
+      await this.assertTabLoaded(finwFrame, labels);
     }
     await this.capturePreActionEvidence(`After tab: ${label}`).catch(() => {});
+  }
+
+  private getTopUpTabFunction(label: string): string | undefined {
+    const norm = label.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const map: Record<string, string> = {
+      general: 'fkmResourceOnCAG',
+      generaldetails: 'fkmResourceOnCAG',
+      interest: 'fkmResourceOnCAI',
+      interesttax: 'fkmResourceOnCAI',
+      interestdetails: 'fkmResourceOnCAI',
+      scheme: 'fkmResourceOnCAS',
+      schemedetails: 'fkmResourceOnCAS',
+      flow: 'fkmResourceOnCAF',
+      renewal: 'fkmResourceOnCAW',
+      renewalclosure: 'fkmResourceOnCAW',
+      'renewal&closure': 'fkmResourceOnCAW',
+      document: 'fkmResourceOnCAD',
+      documentdetails: 'fkmResourceOnCAD',
+      relatedparty: 'fkmResourceOnCAL',
+      relatedpartydetails: 'fkmResourceOnCAL',
+      nomination: 'fkmResourceOnCAN',
+      miscodes: 'fkmResourceOnCAM',
+      paymentinstructions: 'fkmResourceOnCAP',
+      others: 'fkmResourceOnCAO',
+      impactontds: 'fkmResourceOnCAA',
+    };
+    return map[norm];
   }
 
   private async fillField(selector: string, value: string, waitMs = 800) {
@@ -402,8 +624,13 @@ export class TopUpDepositPage extends TermDepositPage {
     const finwFrame = this.getFrame();
     const loc = finwFrame.locator(selector);
     try {
-      if ((await loc.count()) === 0 || !(await loc.isVisible().catch(() => false))) {
-        console.log(`fillField: element ${selector} not found or not visible, skipping`);
+      if (
+        (await loc.count()) === 0 ||
+        !(await loc.isVisible().catch(() => false)) ||
+        !(await loc.isEnabled().catch(() => false)) ||
+        !(await loc.isEditable().catch(() => false))
+      ) {
+        console.log(`fillField: element ${selector} not found, not visible, or not editable, skipping`);
         return;
       }
       await loc.click({ clickCount: 3, timeout: 5000 });
@@ -430,12 +657,69 @@ export class TopUpDepositPage extends TermDepositPage {
     return section;
   }
 
+  private getVerificationLabels(data: any, sectionKey: string, fields: UiField[]): string[] {
+    const section = this.getSectionData(data, sectionKey, fields);
+    const labels = fields
+      .filter((f) => String(section[f.key] ?? '').trim() !== '')
+      .map((f) => f.label);
+    if (labels.length > 0) return labels;
+    // Fallback: common field labels known to appear on the tab when it is loaded.
+    if (sectionKey === 'interestTax') {
+      return [
+        'A/c. Preferential Interest (Cr.)',
+        'Customer Preferential Interest (Cr.)',
+        'Determine Interest Rate Based On',
+        'Tax Category',
+        'Withholding Tax Level',
+        'Int. Rate Code',
+      ];
+    }
+    return [];
+  }
+
   private getGeneralData(data: any): any {
     return this.getSectionData(data, 'general', GENERAL_TAB_FIELDS);
   }
 
   private getInterestTaxData(data: any): any {
     return this.getSectionData(data, 'interestTax', INTEREST_TAX_FIELDS);
+  }
+
+  private getSanitizedInterestTaxData(data: any, removePayInterest: boolean = false): any {
+    const copy = JSON.parse(JSON.stringify(data));
+    const payInterest = String(copy.interestTax?.payInterest ?? copy.payInterest ?? '').toLowerCase();
+    if (payInterest === 'no' || payInterest === 'n') {
+      const preferentialKeys = ['accountPreferentialInterestCr', 'customerPreferentialInterestCr', 'channelPrefInterestCr', 'peggingReviewDate', 'peggingFrequency', 'accountPegged'];
+      for (const k of preferentialKeys) {
+        if (copy.interestTax && copy.interestTax[k] !== undefined) {
+          console.log(`Pay Interest is No; removing incompatible interest field '${k}' to avoid a premature-submit warning.`);
+          copy.interestTax[k] = '';
+        }
+      }
+    }
+    if (removePayInterest && copy.interestTax && copy.interestTax.payInterest !== undefined) {
+      console.log('Deferring Pay Interest change until after all other tabs are processed.');
+      copy.interestTax.payInterest = '';
+    }
+    return copy;
+  }
+
+  private async clearInterestTaxPreferentials(finwFrame: Frame) {
+    const preferentialFields = [
+      { label: 'A/c. Preferential Interest (Cr.)', clearWith: '0' },
+      { label: 'Customer Preferential Interest (Cr.)', clearWith: '0' },
+      { label: 'Channel Pref. Interest (Cr.)', clearWith: '0' },
+      { label: 'Pegging Review Date', clearWith: '' },
+      { label: 'Pegging Frequency (MM/DD)', clearWith: '' },
+    ];
+    for (const { label, clearWith } of preferentialFields) {
+      const control = await this.getFieldValueByLabel(label).catch(() => null);
+      if (control && !control.disabled && control.value && String(control.value).trim() !== '' && String(control.value).trim() !== clearWith) {
+        console.log(`Clearing ${label} (current: ${control.value}) to avoid a Pay Interest='No' warning.`);
+        await this.fillByLabel(label, clearWith);
+        await this.page.waitForTimeout(300);
+      }
+    }
   }
 
   private normalizeFieldValue(raw: any, type: string): string {
@@ -525,21 +809,49 @@ export class TopUpDepositPage extends TermDepositPage {
     return null;
   }
 
-  private async fillSection(data: any, sectionKey: string, fields: UiField[], sectionLabel: string): Promise<void> {
+  private async fillSection(
+    data: any,
+    sectionKey: string,
+    fields: UiField[],
+    sectionLabel: string,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    const result: { filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] } = {
+      filled: [],
+      skipped: [],
+    };
     const section = this.getSectionData(data, sectionKey, fields);
     if (!section || Object.keys(section).length === 0) {
       console.log(`No ${sectionLabel} data provided; skipping field fill.`);
-      return;
+      return result;
     }
 
     for (const field of fields) {
-      if (field.skipGeneric) continue;
+      if (field.skipGeneric) {
+        result.skipped.push(field.key);
+        continue;
+      }
 
       const rawValue = section[field.key];
-      if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') continue;
+      if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+        result.skipped.push(field.key);
+        continue;
+      }
 
       const value = this.normalizeFieldValue(rawValue, field.type);
-      if (!value || value === '-') continue;
+      if (!value || value === '-') {
+        result.skipped.push(field.key);
+        continue;
+      }
+
+      if (editableOnly) {
+        const control = await this.getFieldValueByLabel(field.label, field.inputIndex).catch(() => null);
+        if (!control || control.disabled) {
+          console.log(`Skipping ${sectionLabel} field: ${field.label} (${field.key}) — absent or disabled/read-only`);
+          result.skipped.push(field.key);
+          continue;
+        }
+      }
 
       console.log(`Filling ${sectionLabel} field: ${field.label} (${field.key}) = ${value}`);
       let filled = false;
@@ -556,17 +868,31 @@ export class TopUpDepositPage extends TermDepositPage {
         filled = await this.fillByLabel(field.label, value, field.inputIndex);
       }
 
-      if (!filled) {
+      if (filled) {
+        result.filled.push({ key: field.key, label: field.label, value, inputIndex: field.inputIndex });
+      } else {
         console.log(`Could not fill ${sectionLabel} field: ${field.label} (${field.key})`);
+        result.skipped.push(field.key);
       }
 
       await this.page.waitForTimeout(200);
     }
+    return result;
   }
 
-  private async fillGeneralTab(data: any): Promise<void> {
-    await this.fillSection(data, 'general', GENERAL_TAB_FIELDS, 'General tab');
-    await this.fillNameInPreferredLanguage(data);
+  private async fillGeneralTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    const result = await this.fillSection(data, 'general', GENERAL_TAB_FIELDS, 'General tab', editableOnly);
+    const general = this.getSectionData(data, 'general', GENERAL_TAB_FIELDS);
+    const name = String(general.nameInPreferredLanguage ?? data.nameInPreferredLanguage ?? '').trim();
+    if (name) {
+      await this.fillNameInPreferredLanguage(data);
+    } else {
+      console.log('Name in Preferred Language is empty; skipping');
+    }
+    return result;
   }
 
   private async fillNameInPreferredLanguage(data: any): Promise<void> {
@@ -605,7 +931,7 @@ export class TopUpDepositPage extends TermDepositPage {
         const rect = labelCell.getBoundingClientRect();
         const inputs = Array.from(row.querySelectorAll('input, textarea')) as HTMLInputElement[];
         const visibleInputs = inputs.filter((el) => {
-          if ((el as HTMLInputElement).type === 'hidden') return false;
+          if ((el as HTMLInputElement).type === 'hidden' || el.disabled || el.readOnly) return false;
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0 && r.left > rect.right;
         });
@@ -664,7 +990,7 @@ export class TopUpDepositPage extends TermDepositPage {
         const rect = labelCell.getBoundingClientRect();
         const inputs = Array.from(row.querySelectorAll('input, textarea')) as HTMLInputElement[];
         const visibleInputs = inputs.filter((el) => {
-          if ((el as HTMLInputElement).type === 'hidden') return false;
+          if ((el as HTMLInputElement).type === 'hidden' || el.disabled || el.readOnly) return false;
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0 && r.left > rect.right;
         });
@@ -697,20 +1023,37 @@ export class TopUpDepositPage extends TermDepositPage {
     await this.page.waitForTimeout(200);
   }
 
-  private async fillInterestTaxTab(data: any): Promise<void> {
-    await this.fillSection(data, 'interestTax', INTEREST_TAX_FIELDS, 'Interest & Tax tab');
-    await this.fillCreditInterestPercent(data);
+  private async fillInterestTaxTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    const result = await this.fillSection(data, 'interestTax', INTEREST_TAX_FIELDS, 'Interest & Tax tab', editableOnly);
+    const interestTax = this.getSectionData(data, 'interestTax', INTEREST_TAX_FIELDS);
+    const minVal = String(interestTax.creditInterestPercentMin ?? data.creditInterestPercentMin ?? '').trim();
+    const maxVal = String(interestTax.creditInterestPercentMax ?? data.creditInterestPercentMax ?? '').trim();
+    if (minVal || maxVal) {
+      await this.fillCreditInterestPercent(data);
+    } else {
+      console.log('Credit Interest Percent min/max are empty; skipping');
+    }
+    return result;
   }
 
-  private async fillSchemeTab(data: any): Promise<void> {
-    return this.fillSection(data, 'scheme', SCHEME_TAB_FIELDS, 'Scheme tab');
+  private async fillSchemeTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    return this.fillSection(data, 'scheme', SCHEME_TAB_FIELDS, 'Scheme tab', editableOnly);
   }
 
-  private async fillRenewalClosureTab(data: any): Promise<void> {
+  private async fillRenewalClosureTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
     const section = this.getSectionData(data, 'renewalClosure', RENEWAL_CLOSURE_FIELDS);
     if (!section || Object.keys(section).length === 0) {
       console.log('No Renewal & Closure data provided; skipping field fill.');
-      return;
+      return { filled: [], skipped: [] };
     }
 
     const finwFrame = this.getFrame();
@@ -721,13 +1064,14 @@ export class TopUpDepositPage extends TermDepositPage {
     await this.topUpSetAutoClosureNo(finwFrame);
     await this.topUpSetAutoRenewalUnlimited(finwFrame);
 
-    await this.fillSection(data, 'renewalClosure', RENEWAL_CLOSURE_FIELDS, 'Renewal & Closure tab');
+    const result = await this.fillSection(data, 'renewalClosure', RENEWAL_CLOSURE_FIELDS, 'Renewal & Closure tab', editableOnly);
 
     const renewalPeriodMonths = String(section.renewalPeriodMonths ?? data.renewalPeriodMonths ?? '0').trim();
     const renewalPeriodDays = String(section.renewalPeriodDays ?? data.renewalPeriodDays ?? '0').trim();
     if (renewalPeriodMonths || renewalPeriodDays) {
       await this.fillRenewalPeriod(finwFrame, renewalPeriodMonths, renewalPeriodDays);
     }
+    return result;
   }
 
   private async fillRenewalPeriod(finwFrame: Frame, months: string, days: string): Promise<boolean> {
@@ -1007,16 +1351,25 @@ export class TopUpDepositPage extends TermDepositPage {
     await ensurePaymentOption();
   }
 
-  private async fillRelatedPartyTab(data: any): Promise<void> {
-    return this.fillSection(data, 'relatedParty', RELATED_PARTY_FIELDS, 'Related Party tab');
+  private async fillRelatedPartyTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    return this.fillSection(data, 'relatedParty', RELATED_PARTY_FIELDS, 'Related Party tab', editableOnly);
   }
 
-  private async fillDocumentTab(data: any): Promise<void> {
-    return this.fillSection(data, 'document', DOCUMENT_FIELDS, 'Document tab');
+  private async fillDocumentTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    return this.fillSection(data, 'document', DOCUMENT_FIELDS, 'Document tab', editableOnly);
   }
 
-  private async fillOthersTab(data: any): Promise<void> {
-    return this.fillSection(data, 'others', OTHERS_FIELDS, 'Others tab');
+  private async fillOthersTab(
+    data: any,
+    editableOnly: boolean = false
+  ): Promise<{ filled: { key: string; label: string; value: string; inputIndex?: number }[]; skipped: string[] }> {
+    return this.fillSection(data, 'others', OTHERS_FIELDS, 'Others tab', editableOnly);
   }
 
   private async topUpSetModeOfOperation(finwFrame: Frame, value: string) {
@@ -1442,4 +1795,455 @@ export class TopUpDepositPage extends TermDepositPage {
     console.log(`\n===== Verifying top-up deposit renewal: ${accountId} =====`);
     return this.verifyTermDepositRenewal(screenCode, accountId);
   }
+
+  // ============ Top-up Deposit Modification ============
+
+  public async modifyTopUpDeposit(
+    screenCode: string,
+    accountId: string,
+    data: any
+  ): Promise<{ status: string; modifiedValues: Record<string, string> }> {
+    console.log(`\n===== Modifying top-up deposit: ${accountId} =====`);
+    const modifiedValues: Record<string, string> = {};
+
+    const payInterestValue = String(data.interestTax?.payInterest ?? data.payInterest ?? '').trim();
+    const setPayInterestAtEnd = /^(no|n)$/i.test(payInterestValue);
+    if (setPayInterestAtEnd) {
+      console.log(`Pay Interest will be set to '${payInterestValue}' after all other tabs to avoid an early-submit warning.`);
+    }
+
+    await this.topUpCloseExtraPopups();
+    await this.ensureCoreServerSelected();
+    await this.searchTopUpMenu(screenCode);
+
+    let finwFrame = this.getFrame();
+    await this.selectTopUpFunction(finwFrame, 'Modify');
+
+    await this.enterTopUpAccountId(finwFrame, accountId);
+    await this.clickGo();
+    await this.page.waitForTimeout(4000);
+
+    finwFrame = this.getFrame();
+    await this.assertTopUpAccountLoaded(finwFrame, accountId);
+
+    // General
+    await this.topUpVisitTab(finwFrame, 'General', 'A/c. Name');
+    finwFrame = this.getFrame();
+    if (data.modeOfOperation) {
+      const control = await this.getFieldValueByLabel('Mode of Operation').catch(() => null);
+      if (control && !control.disabled) {
+        await this.topUpSetModeOfOperation(finwFrame, String(data.modeOfOperation));
+        modifiedValues['Mode of Operation'] = String(data.modeOfOperation);
+      } else {
+        console.log('Mode of Operation not editable; skipping');
+      }
+    }
+    const generalResult = await this.fillGeneralTab(data, true);
+    for (const f of generalResult.filled) modifiedValues[f.label] = f.value;
+    if (data.dispatchMode) {
+      const control = await this.getFieldValueByLabel('Dispatch Mode').catch(() => null);
+      if (control && !control.disabled) {
+        await this.setDispatchMode(finwFrame, String(data.dispatchMode));
+        modifiedValues['Dispatch Mode'] = String(data.dispatchMode);
+      } else {
+        console.log('Dispatch Mode not editable; skipping');
+      }
+    }
+    if (data.statementFrequency) {
+      const control = await this.getFieldValueByLabel('Statement Frequency').catch(() => null);
+      if (control && !control.disabled) {
+        await this.setStatementFrequency(finwFrame, data);
+      } else {
+        console.log('Statement Frequency not editable; skipping');
+      }
+    }
+    const nextPrintDate = await this.resolveNextPrintDate(data);
+    const nextPrintDateSet = await this.setNextPrintDateIfEditable(nextPrintDate);
+    if (nextPrintDateSet) {
+      modifiedValues['Next Print Date'] = nextPrintDateSet;
+    }
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'General Details');
+    const submittedAfterGeneral = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterGeneral) {
+      return { status: submittedAfterGeneral, modifiedValues };
+    }
+
+    // Interest & Tax
+    const interestVerificationLabels = this.getVerificationLabels(data, 'interestTax', INTEREST_TAX_FIELDS);
+    await this.topUpVisitTab(finwFrame, 'Interest & Tax', interestVerificationLabels);
+    finwFrame = this.getFrame();
+    const interestData = this.getSanitizedInterestTaxData(data, setPayInterestAtEnd);
+    if (setPayInterestAtEnd) {
+      await this.clearInterestTaxPreferentials(finwFrame);
+      finwFrame = this.getFrame();
+    }
+    const interestResult = await this.fillInterestTaxTab(interestData, true);
+    for (const f of interestResult.filled) modifiedValues[f.label] = f.value;
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'Interest & Tax');
+    const submittedAfterInterest = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterInterest) {
+      return { status: submittedAfterInterest, modifiedValues };
+    }
+
+    // Scheme
+    await this.topUpVisitTab(finwFrame, 'Scheme', ['Installment Basis', 'Dep. Period (MM/DD)', 'Repay A/c. ID']);
+    finwFrame = this.getFrame();
+    const schemeResult = await this.fillSchemeTab(data, true);
+    for (const f of schemeResult.filled) modifiedValues[f.label] = f.value;
+    const newDepositMonths = String(data.newDepositPeriodMonths ?? '').trim();
+    const newDepositDays = String(data.newDepositPeriodDays ?? '').trim();
+    if (newDepositMonths || newDepositDays) {
+      const monthsValue = this.normalizeFieldValue(newDepositMonths || '0', 'number');
+      const daysValue = this.normalizeFieldValue(newDepositDays || '0', 'number');
+      const monthsLoc = finwFrame.locator('#depPerdMths');
+      if (await monthsLoc.count() > 0 && await monthsLoc.isEditable().catch(() => false)) {
+        await this.fillField('#depPerdMths', monthsValue);
+        modifiedValues['#depPerdMths'] = monthsValue;
+      }
+      const daysLoc = finwFrame.locator('#depPerdDays');
+      if (await daysLoc.count() > 0 && await daysLoc.isEditable().catch(() => false)) {
+        await this.fillField('#depPerdDays', daysValue);
+        modifiedValues['#depPerdDays'] = daysValue;
+      }
+    }
+    if (data.repaymentAcctId) {
+      const repayLoc = finwFrame.locator('#repayAcct');
+      if (await repayLoc.count() > 0 && await repayLoc.isEditable().catch(() => false)) {
+        const repayValue = this.normalizeFieldValue(data.repaymentAcctId, 'text');
+        await this.fillField('#repayAcct', repayValue);
+        modifiedValues['#repayAcct'] = repayValue;
+      }
+    }
+    await this.topUpSetNominationNo(finwFrame);
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'Scheme');
+    const submittedAfterScheme = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterScheme) {
+      return { status: submittedAfterScheme, modifiedValues };
+    }
+
+    // Renewal & Closure
+    await this.topUpVisitTab(finwFrame, 'Renewal&Closure', 'Auto Closure');
+    finwFrame = this.getFrame();
+    const renewalResult = await this.fillRenewalClosureTab(data, true);
+    for (const f of renewalResult.filled) modifiedValues[f.label] = f.value;
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'Renewal & Closure');
+    const submittedAfterRenewal = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterRenewal) {
+      return { status: submittedAfterRenewal, modifiedValues };
+    }
+
+    // Document
+    await this.topUpVisitTab(finwFrame, 'Document', 'Document Code');
+    finwFrame = this.getFrame();
+    const documentResult = await this.fillDocumentTab(data, true);
+    for (const f of documentResult.filled) modifiedValues[f.label] = f.value;
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'Document');
+    const submittedAfterDocument = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterDocument) {
+      return { status: submittedAfterDocument, modifiedValues };
+    }
+
+    // Related Party
+    await this.topUpVisitTab(finwFrame, 'Related Party', 'Designation Code');
+    finwFrame = this.getFrame();
+    const relatedPartyResult = await this.fillRelatedPartyTab(data, true);
+    for (const f of relatedPartyResult.filled) modifiedValues[f.label] = f.value;
+    finwFrame = this.getFrame();
+    await this.clickValidateAndCheck(finwFrame, 'Related Party');
+    const submittedAfterRelatedParty = await this.captureIfSubmitted(finwFrame, accountId);
+    if (submittedAfterRelatedParty) {
+      return { status: submittedAfterRelatedParty, modifiedValues };
+    }
+
+    // Others (only if configured)
+    const othersData = this.getSectionData(data, 'others', OTHERS_FIELDS);
+    if (Object.keys(othersData).length > 0) {
+      await this.topUpVisitTab(finwFrame, 'Others', 'External System Pricing For');
+      finwFrame = this.getFrame();
+      const othersResult = await this.fillOthersTab(data, true);
+      for (const f of othersResult.filled) modifiedValues[f.label] = f.value;
+      finwFrame = this.getFrame();
+      await this.clickValidateAndCheck(finwFrame, 'Others');
+      const submittedAfterOthers = await this.captureIfSubmitted(finwFrame, accountId);
+      if (submittedAfterOthers) {
+        return { status: submittedAfterOthers, modifiedValues };
+      }
+    }
+
+    // Interest & Tax: deferred Pay Interest change (set last so all other tabs are processed first)
+    if (setPayInterestAtEnd) {
+      await this.topUpVisitTab(finwFrame, 'Interest & Tax');
+      finwFrame = this.getFrame();
+      await this.setRadioByLabel('Pay Interest', 'No', finwFrame);
+      modifiedValues['Pay Interest'] = 'No';
+      await this.page.waitForTimeout(3000);
+      const submittedStatus = await this.captureIfSubmitted(finwFrame, accountId);
+      if (submittedStatus) {
+        return { status: submittedStatus, modifiedValues };
+      }
+    }
+
+    // Submit
+    await this.topUpClickSubmit(finwFrame);
+    await this.page.waitForTimeout(4000);
+    const status = await this.captureModificationStatus(accountId);
+    await this.clickOkButton().catch(() => {});
+    await this.acceptWarningPopup().catch(() => {});
+    await this.topUpCloseExtraPopups();
+
+    console.log('====================================');
+    console.log('MODIFICATION STATUS:', status);
+    console.log('MODIFIED VALUES:', JSON.stringify(modifiedValues));
+    console.log('====================================');
+
+    return { status, modifiedValues };
+  }
+
+  // ============ Modification helpers ============
+
+  private parseDateString(dateStr: string): Date | null {
+    const monthMap: Record<string, number> = {
+      january: 0, february: 1, march: 2, april: 3, may: 4, june: 5,
+      july: 6, august: 7, september: 8, october: 9, november: 10, december: 11,
+      jan: 0, feb: 1, mar: 2, apr: 3, jun: 5,
+      jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+    };
+    const match = dateStr.match(/(\d{1,2})\s+([A-Za-z]+),?\s*(\d{4})/);
+    if (!match) return null;
+    const day = parseInt(match[1], 10);
+    const month = monthMap[match[2].toLowerCase()];
+    const year = parseInt(match[3], 10);
+    if (Number.isNaN(day) || month === undefined || Number.isNaN(year)) return null;
+    return new Date(year, month, day);
+  }
+
+  private async getSessionDate(): Promise<Date | null> {
+    const finwFrame = this.page.frame({ name: 'FINW' });
+    if (finwFrame) {
+      const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+      const match = bodyText.match(/(\d{1,2}\s+[A-Za-z]{3,},?\s*\d{4})/);
+      if (match) {
+        const parsed = this.parseDateString(match[1]);
+        if (parsed && !Number.isNaN(parsed.getTime())) {
+          console.log(`Parsed session date from FINW header: ${parsed.toISOString().split('T')[0]}`);
+          return parsed;
+        }
+      }
+    }
+    for (const frame of this.page.frames()) {
+      const bodyText = await frame.locator('body').innerText().catch(() => '');
+      const match = bodyText.match(/(\d{1,2}\s+[A-Za-z]{3,},?\s*\d{4})/);
+      if (match) {
+        const parsed = this.parseDateString(match[1]);
+        if (parsed && !Number.isNaN(parsed.getTime())) return parsed;
+      }
+    }
+    return null;
+  }
+
+  private async resolveNextPrintDate(data: any): Promise<string> {
+    const configured = String(data.nextPrintDate ?? '').trim();
+    if (configured) return configured;
+    const sessionDate = await this.getSessionDate();
+    const base = sessionDate || new Date();
+    const future = new Date(base);
+    future.setDate(base.getDate() + 7);
+    const result = `${String(future.getDate()).padStart(2, '0')}-${String(future.getMonth() + 1).padStart(2, '0')}-${future.getFullYear()}`;
+    console.log(`Resolved next print date: ${result} (base: ${base.toISOString().split('T')[0]})`);
+    return result;
+  }
+
+  private async setNextPrintDateIfEditable(nextPrintDate: string): Promise<string | null> {
+    const finwFrame = this.getFrame();
+    const candidates = [
+      '#nextPrntDate_ui',
+      '#nextPrintDt_ui',
+      '#nextPrintCalcDt_ui',
+      '#nextStmtDt_ui',
+      'input[id*="rntDate" i]',
+      'input[id*="rintDate" i]',
+    ];
+    for (const sel of candidates) {
+      const loc = finwFrame.locator(sel).first();
+      if (
+        (await loc.count() > 0) &&
+        (await loc.isVisible().catch(() => false)) &&
+        (await loc.isEditable().catch(() => false))
+      ) {
+        await loc.clear().catch(() => {});
+        await loc.fill(nextPrintDate);
+        await loc.press('Tab');
+        await this.page.waitForTimeout(1000);
+        console.log(`Set next print date in ${sel}: ${nextPrintDate}`);
+        return nextPrintDate;
+      }
+    }
+    console.log('Next print date field not editable or not found, skipping');
+    return null;
+  }
+
+  private async assertTopUpAccountLoaded(finwFrame: Frame, accountId: string) {
+    const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+    const normalizedBody = bodyText.replace(/[\s\xa0]+/g, ' ').trim();
+    if (!normalizedBody.includes(accountId)) {
+      throw new Error(`Account ID ${accountId} not found on modification form. Loaded page text: ${normalizedBody.slice(0, 500)}`);
+    }
+    const expectedTabs = ['General', 'Interest & Tax', 'Scheme', 'Renewal&Closure', 'Document', 'Related Party', 'Nomination'];
+    const foundTabs = await finwFrame.evaluate((labels) => {
+      const text = document.body.innerText;
+      return labels.filter(l => text.includes(l));
+    }, expectedTabs);
+    if (foundTabs.length < 3) {
+      throw new Error(`Expected top-up modification tabs not found for account ${accountId}. Found tabs: ${foundTabs.join(', ')}`);
+    }
+    console.log(`Account ${accountId} loaded on modification form. Visible tabs: ${foundTabs.join(', ')}`);
+  }
+
+  private async assertTabLoaded(finwFrame: Frame, verificationLabel: string | string[]) {
+    const labels = Array.isArray(verificationLabel) ? verificationLabel : [verificationLabel];
+    const cleanLabels = labels.map((l) => String(l).toLowerCase().replace(/[\s\xa0]+/g, ' ').trim()).filter(Boolean);
+    if (cleanLabels.length === 0) return;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      finwFrame = this.getFrame();
+      const found = await finwFrame.evaluate((labelList) => {
+        const norm = (s: string) => s.toLowerCase().replace(/[\s\xa0]+/g, ' ').trim();
+        const targets = labelList.map(norm);
+        const bodyText = norm(document.body?.textContent || document.documentElement?.textContent || '');
+        const match = targets.find((t) => bodyText.includes(t) || bodyText.startsWith(t));
+        if (match) {
+          // Also ensure at least one visible element contains the label (not just hidden scripts).
+          const cells = Array.from(document.querySelectorAll('td, th, label, div, span, font, b, u, i, p, a, li, legend, h1, h2, h3, h4')) as HTMLElement[];
+          const el = cells.find((c) => {
+            const r = c.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return false;
+            const t = norm(c.textContent?.trim() || '');
+            return targets.some((target) => t.includes(target) || t.startsWith(target));
+          });
+          return el ? el.textContent?.trim() || labelList[0] : labelList[0];
+        }
+        return null;
+      }, cleanLabels).catch(() => null);
+      if (found) {
+        console.log(`Tab loaded with label: ${found}`);
+        return;
+      }
+      await this.page.waitForTimeout(500);
+    }
+    // Diagnostic: dump FINW frame structure to understand why labels are not found.
+    try {
+      const dumpDir = path.join(process.cwd(), 'dumps');
+      if (!fs.existsSync(dumpDir)) fs.mkdirSync(dumpDir, { recursive: true });
+      const dumpName = `tab-load-dump-${String(cleanLabels[0]).replace(/[^a-z0-9]/gi, '-')}-${Date.now()}.html`;
+      const dumpPath = path.join(dumpDir, dumpName);
+      const html = await finwFrame.content().catch(() => '');
+      fs.writeFileSync(dumpPath, html);
+
+      const info = await finwFrame.evaluate((label: string) => {
+        const frames = Array.from(document.querySelectorAll('iframe, frame')).map((f: any) => ({ tag: f.tagName, name: f.name, id: f.id, src: f.src }));
+        const bodyTextLen = document.body?.textContent?.length || 0;
+        const hasLabel = (document.body?.textContent || '').toLowerCase().includes(label.toLowerCase());
+        const docHTML = document.documentElement?.outerHTML || '';
+        const bodyMatch = docHTML.match(/<body[^>]*>([\s\S]{0,2000})/i);
+        const bodyStart = bodyMatch ? bodyMatch[1].slice(0, 1000) : '';
+        const frameContent: any[] = [];
+        for (let i = 0; i < window.frames.length; i++) {
+          try {
+            const f = window.frames[i];
+            frameContent.push({ index: i, name: f.name, url: f.location?.href, title: f.document?.title, bodyTextLen: f.document?.body?.textContent?.length || 0 });
+          } catch (e) {
+            frameContent.push({ index: i, error: String(e) });
+          }
+        }
+        return { url: window.location.href, title: document.title, bodyTextLen, hasLabel, frameCount: frames.length, frames, frameContent, bodyStart, dumpPath };
+      }, cleanLabels[0]);
+      console.log('FINW frame diagnostic:', JSON.stringify(info, null, 2));
+    } catch (e) {
+      console.log('Could not dump FINW frame info:', e);
+    }
+    throw new Error(`Tab verification failed: none of labels [${cleanLabels.join(', ')}] found in tab body within 30s.`);
+  }
+
+  private async clickValidateAndCheck(finwFrame: Frame, tabName: string) {
+    await this.topUpClickValidate(finwFrame);
+    const popupMsg = await this.acceptWarningPopup(2).catch(() => null);
+    if (popupMsg && this.isHardError(popupMsg)) {
+      throw new Error(`Validation failed on ${tabName}: ${popupMsg}`);
+    }
+    const errors = await this.getTabValidationErrors(finwFrame);
+    if (errors.length > 0) {
+      throw new Error(`Validation failed on ${tabName}: ${errors.join(' | ')}`);
+    }
+  }
+
+  private async captureIfSubmitted(finwFrame: Frame, accountId: string): Promise<string | null> {
+    const bodyText = await finwFrame.locator('body').innerText().catch(() => '');
+    const normalized = bodyText.replace(/[\s\xa0]+/g, ' ').trim().toLowerCase();
+    if (!normalized.includes('modified successfully') && !normalized.includes('result page')) {
+      return null;
+    }
+    const lines = bodyText.split('\n').map((l) => l.replace(/[\s\xa0]+/g, ' ').trim());
+    const statusLine = lines.find((l) => /modified successfully/i.test(l) && l.toLowerCase().includes(accountId.toLowerCase()));
+    if (!statusLine) return null;
+    console.log(`Result page detected after validation; modification submitted with status: ${statusLine}`);
+    await this.clickOkButton().catch(() => {});
+    await this.acceptWarningPopup().catch(() => {});
+    await this.topUpCloseExtraPopups();
+    return statusLine;
+  }
+
+  private async getTabValidationErrors(finwFrame: Frame): Promise<string[]> {
+    const errors: string[] = [];
+    const errorSelectors =
+      '.errortext, .errormsg, .alert, .error, td.alert, tr.alert, font[color="red" i], font[color="#ff0000" i], span.error, div.error';
+    const texts = await finwFrame.locator(errorSelectors).allTextContents().catch(() => [] as string[]);
+    for (const t of texts) {
+      const cleaned = t.replace(/\s+/g, ' ').trim();
+      if (cleaned.length > 2) errors.push(cleaned);
+    }
+    const status = await this.getStatusMessage().catch(() => null);
+    if (status && this.isHardError(status)) {
+      errors.push(status);
+    }
+    return [...new Set(errors)];
+  }
+
+  private isHardError(message: string): boolean {
+    if (!message) return false;
+    const hardKeywords =
+      /\b(cannot|can't|can\s+not|invalid|failed|failure|rejected|not\s+allowed|not\s+permitted|is\s+required|mandatory|must\s+be|should\s+be|not\s+posted|unsuccessful|transactions\s+exist|Flow\s+related\s+fields|be\s+changed|error|fatal|suspended)\b/i;
+    if (hardKeywords.test(message)) return true;
+    if (/Flow\s+related\s+fields|be\s+changed/i.test(message)) return true;
+    return false;
+  }
+
+  private async captureModificationStatus(accountId: string): Promise<string> {
+    await this.page.waitForTimeout(3000);
+    await this.clickOkButton().catch(() => {});
+    await this.page.waitForTimeout(2000);
+    await this.acceptWarningPopup().catch(() => {});
+    await this.page.waitForTimeout(1000);
+
+    const status = await this.getStatusMessage();
+    if (!status) {
+      throw new Error('No status message captured after modification submit');
+    }
+    const normalized = status.replace(/[\s\xa0]+/g, ' ').trim();
+    if (this.isHardError(normalized)) {
+      throw new Error(`Modification failed: ${normalized}`);
+    }
+    if (!normalized.toLowerCase().includes(accountId.toLowerCase())) {
+      throw new Error(`Modification status does not mention account ID ${accountId}: ${normalized}`);
+    }
+    if (!/modified\s+successfully/i.test(normalized)) {
+      throw new Error(`Modification status does not indicate a successful modification: ${normalized}`);
+    }
+    return normalized;
+  }
+
 }

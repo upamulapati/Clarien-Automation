@@ -472,7 +472,7 @@ export class AccountPage {
   async searchAccountInquiry(searchTerm: string) { await this.searchMenu(searchTerm); }
 
   // ============ Tab Navigation Methods ============
-  private async clickTab(textMatch: string, idFallback?: string, verificationLabel?: string) {
+  protected async clickTab(textMatch: string, idFallback?: string, verificationLabel?: string) {
     try {
       const finwFrame = this.getFinwFrame();
       const textLower = textMatch.toLowerCase();
@@ -2280,7 +2280,10 @@ export class AccountPage {
 
         const inputOffset = inputIndex !== undefined ? inputIndex : getInputOffset(labelCell.textContent?.trim() || '', labelNorm);
 
+        let backendUpdated = false;
+
         const updateBackend = (input: HTMLInputElement) => {
+          let updated = false;
           if (input.id && input.id.endsWith('_ui')) {
             const baseId = input.id.replace('_ui', '');
             const hiddenById = document.querySelector(`input[id="${baseId}"]`) as HTMLInputElement | null;
@@ -2288,6 +2291,7 @@ export class AccountPage {
               hiddenById.value = val;
               hiddenById.dispatchEvent(new Event('input', { bubbles: true }));
               hiddenById.dispatchEvent(new Event('change', { bubbles: true }));
+              updated = true;
             }
           }
           if (input.name && input.name.endsWith('_ui')) {
@@ -2297,11 +2301,15 @@ export class AccountPage {
               hiddenByName.value = val;
               hiddenByName.dispatchEvent(new Event('input', { bubbles: true }));
               hiddenByName.dispatchEvent(new Event('change', { bubbles: true }));
+              updated = true;
             }
           }
+          if (updated) backendUpdated = true;
+          return updated;
         };
 
         const setInput = (input: HTMLInputElement) => {
+          backendUpdated = false;
           input.value = val;
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2357,6 +2365,9 @@ export class AccountPage {
               input.focus();
               setInput(input);
               input.blur();
+              if ((input.disabled || input.readOnly) && !backendUpdated) {
+                return { ok: false, reason: `disabled input '${input.id || input.name}' has no hidden backend field to update` };
+              }
               return { ok: true, id: input.id, name: input.name, via: 'sibling-disabled' };
             }
           }
@@ -2375,6 +2386,9 @@ export class AccountPage {
             input.focus();
             setInput(input);
             input.blur();
+            if ((input.disabled || input.readOnly) && !backendUpdated) {
+              return { ok: false, reason: `row input '${input.id || input.name}' is disabled with no hidden backend field` };
+            }
             return { ok: true, id: input.id, name: input.name, via: 'row-positional' };
           }
         }
