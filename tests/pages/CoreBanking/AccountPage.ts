@@ -334,6 +334,36 @@ export class AccountPage {
     return readFromBodyText(pageBody);
   }
 
+  // Returns the application date shown in the Finacle header
+  // (e.g. "31 December, 2026 100 01" -> "31-12-2026").
+  async getApplicationDate(): Promise<string | null> {
+    const monthMap: Record<string, number> = {
+      january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+      july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+      jan: 1, feb: 2, mar: 3, apr: 4, jun: 6,
+      jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+    };
+    const parse = (bodyText: string): string | null => {
+      const m = bodyText.match(/(\d{1,2})\s+([A-Za-z]{3,}),?\s*(\d{4})/);
+      if (!m) return null;
+      const day = parseInt(m[1], 10);
+      const month = monthMap[m[2].toLowerCase()];
+      const year = parseInt(m[3], 10);
+      if (!day || !month || !year) return null;
+      return `${String(day).padStart(2, '0')}-${String(month).padStart(2, '0')}-${year}`;
+    };
+
+    try {
+      const finwFrame = this.getFinwFrame();
+      const finwBody = (await finwFrame.locator('body').innerText().catch(() => '')) || '';
+      const d = parse(finwBody);
+      if (d) return d;
+    } catch {}
+
+    const pageBody = (await this.page.locator('body').innerText().catch(() => '')) || '';
+    return parse(pageBody);
+  }
+
   // Switches the application context to the requested SOL via the HCCS (Change Context SOL) screen.
   private async switchContextSol(solId: string, targetMenu: string): Promise<void> {
     console.log(`Switching SOL context to ${solId}...`);

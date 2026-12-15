@@ -33,6 +33,7 @@
     "test-termdeposit": "node scripts/runOrdered.js termdeposit && npm run allure:generate",
     "test-transfermaintenance": "node scripts/runOrdered.js transfermaintenance && npm run allure:generate",
     "test-lienmaintenance": "node scripts/runOrchestrator.js lienmaintenance && npm run allure:generate",
+    "test-standinginstructions": "node scripts/runOrchestrator.js standinginstructions && npm run allure:generate",
     "test-orchestrator": "node scripts/runOrchestrator.js",
     "posttest-orchestrator": "npm run allure:generate",
     "test-savingsAccount": "node scripts/runOrchestrator.js savingsAccount && npm run allure:generate",

@@ -1,10 +1,12 @@
 {
   "flows": {
-    "topupdeposit": {
+    "standinginstructions": {
       "activeInstances": [
-        "2"
+        "10"
       ],
-      "successfulInstances": [],
+      "successfulInstances": [
+        "10"
+      ],
       "instanceOutputs": {}
     }
   }

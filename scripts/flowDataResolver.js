@@ -310,13 +310,15 @@ function resolve(dataSheet, dataRowId, outputPath, excelPath, workbook) {
     }
   } else {
     for (const id of ids) {
-      const row = rows.find(r => Number(r.instance) === id);
-      if (!row) {
-        console.warn(`[flowDataResolver] No row with instance=${id} in sheet "${dataSheet}" - skipping.`);
+      const matchedRows = rows.filter(r => Number(r.instance) === id);
+      if (matchedRows.length === 0) {
+        console.warn(`[flowDataResolver] No rows with instance=${id} in sheet "${dataSheet}" - skipping.`);
         continue;
       }
-      const product = toProductRow(row);
-      selected.push(product);
+      for (const row of matchedRows) {
+        const product = toProductRow(row);
+        selected.push(product);
+      }
     }
   }
 

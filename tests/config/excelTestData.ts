@@ -746,6 +746,28 @@ const standingInstructionRows = loadSection(process.env.STEP_DATA, standingInstr
   enabled: 'Y',
 });
 
+// If a Modify/Verify/Cancel/Delete scenario does not hard-code the SI number,
+// read it from shared-state.json using the row's `sharedKey` (typically
+// `standingInstructionId`) populated by the matching Add scenario.
+function hydrateStandingInstructionId(rows: any[]) {
+  try {
+    const sharedStatePath = path.resolve(__dirname, '../../data/shared-state.json');
+    if (!fs.existsSync(sharedStatePath)) return;
+    const raw = fs.readFileSync(sharedStatePath, 'utf8');
+    const sharedState = raw ? JSON.parse(raw) : {};
+    for (const row of rows) {
+      const data = row?.data;
+      if (!data || String(data.standingInstructionId || '').trim() !== '') continue;
+      const sharedKey = row.sharedKey || data.sharedKey || '';
+      if (!sharedKey) continue;
+      data.standingInstructionId = sharedState[sharedKey] || '';
+    }
+  } catch {
+    // ignore shared-state read errors
+  }
+}
+hydrateStandingInstructionId(standingInstructionRows);
+
 export const STANDING_INSTRUCTION_TEST_DATA = { standingInstructionTestData: standingInstructionRows };
 export const STANDING_INSTRUCTION_DATA = standingInstructionRows[0]?.data ?? {};
 
@@ -761,13 +783,18 @@ export function getInventoryMaintenanceScenario(functionOrName?: string): any | 
   );
 }
 
-export function getStandingInstructionScenario(functionOrName?: string): any | undefined {
+export function getStandingInstructionScenario(functionOrName?: string, menuOption?: string): any | undefined {
   if (!functionOrName) return standingInstructionRows[0];
-  return standingInstructionRows.find((r) =>
-    r.function === functionOrName ||
-    r.name?.includes(functionOrName) ||
-    r.data?.testType === functionOrName
-  );
+  return standingInstructionRows.find((r) => {
+    const matchesFunction =
+      r.function === functionOrName ||
+      r.name?.includes(functionOrName) ||
+      r.data?.testType === functionOrName ||
+      r.data?.function === functionOrName;
+    const rowMenuOption = r.menuOption ?? r.data?.menuOption;
+    const matchesMenu = !menuOption || String(rowMenuOption).toLowerCase() === menuOption.toLowerCase();
+    return matchesFunction && matchesMenu;
+  });
 }
 
 function loadLienMaintenanceFromExcel(): any[] | null {
