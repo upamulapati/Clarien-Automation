@@ -35,9 +35,20 @@ test(`${TOP_UP_DEPOSIT_DATA.screens.verify} - verify top-up deposit account crea
   await tdPage.selectCoreServer();
   await page.waitForTimeout(5000);
 
-  console.log(`Searching for ${TOP_UP_DEPOSIT_DATA.screens.verify}...`);
-  await tdPage.searchMenu(TOP_UP_DEPOSIT_DATA.screens.verify);
+  const targetMenu = TOP_UP_DEPOSIT_DATA.screens.verify;
+  const expectedSolId = TOP_UP_DEPOSIT_DATA.solId;
+
+  console.log(`Searching for ${targetMenu}...`);
+  await tdPage.searchMenu(targetMenu);
   await page.waitForTimeout(3000);
+
+  const headSolId = await tdPage.getHeadSolId();
+  console.log(`Head SOL ID on ${targetMenu}: ${headSolId}; expected from worksheet: ${expectedSolId}`);
+
+  if (expectedSolId && (!headSolId || String(headSolId).trim() !== String(expectedSolId).trim())) {
+    console.log(`SOL context mismatch - switching to ${expectedSolId} and reloading ${targetMenu}...`);
+    await tdPage.ensureSolContext(expectedSolId, targetMenu);
+  }
 
   console.log('Selecting Verify function...');
   await tdPage.selectVerifyFunction().catch(() => {});

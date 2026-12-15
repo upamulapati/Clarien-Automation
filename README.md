@@ -214,6 +214,50 @@ Save the Excel file before running the test.
 
 ---
 
+## 5.5 Running a flow with a user-specific Excel file (parallel execution)
+
+Multiple users can run the same codebase on a shared VM without locking each other's test data.
+
+1. Create a copy of `data/test-data.xlsx` for each user, for example:
+   - `data/user1-test-data.xlsx`
+   - `data/user2-test-data.xlsx`
+2. Keep the new file in the `data/` folder. The runner only accepts Excel files inside `data/`.
+3. Run the flow with the workbook name (not a path):
+
+```
+node scripts/runOrchestrator.js <flowName> <excelFileName>
+```
+
+Examples:
+
+```
+node scripts/runOrchestrator.js savingsAccount user1-test-data.xlsx
+node scripts/runOrchestrator.js savingsAccount user2-test-data.xlsx
+node scripts/runOrdered.js savingsAccount user1-test-data.xlsx
+node scripts/runFlowMenu.js retail user1-test-data.xlsx
+```
+
+Rules:
+
+- `<excelFileName>` must be a file name such as `user1-test-data.xlsx`, not a path.
+- Only `.xlsx` and `.xls` files are accepted.
+- The file must exist inside the `data/` directory. Path traversal such as `../file.xlsx` is rejected.
+- Each command runs in its own OS process with its own `TEST_DATA_EXCEL_PATH` execution context, so parallel commands are independent.
+- If the file-name argument is omitted, the runner falls back to the `TEST_DATA_EXCEL_PATH` environment variable and then to `data/test-data.xlsx`.
+
+### 5.6 Parallel execution on a shared VM
+
+Open two separate terminals or CI jobs and run:
+
+```
+node scripts/runOrchestrator.js flowA user1-data.xlsx
+node scripts/runOrchestrator.js flowB user2-data.xlsx
+```
+
+Each process reads its own workbook once into memory and writes its own step JSON and report files, so the workbooks are not kept open during the test run.
+
+---
+
 ## 6. Intermittent / step JSON files (the bridge between Excel and the test)
 
 When a flow runs, the runner (`scripts/runOrdered.js`) takes the relevant Excel rows and writes them into small **intermittent JSON files** in the `data/` folder. The test then reads that JSON file.
