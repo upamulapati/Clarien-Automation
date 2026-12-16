@@ -499,7 +499,8 @@ export const RETAIL_LOAN_MODIFY_DATA = loadSection(process.env.STEP_DATA, [], 'r
 
 // HPORDM payment order data.
 const hpordmExcel = loadHpordmFromExcel();
-const hpordmRows = loadSection(process.env.HPORDM_STEP_DATA, hpordmExcel ?? DEFAULT_HPORDM_DATA, 'paymentOrderTestData', {
+const hpordmStepData = process.env.HPORDM_STEP_DATA || process.env.STEP_DATA;
+const hpordmRows = loadSection(hpordmStepData, hpordmExcel ?? DEFAULT_HPORDM_DATA, 'paymentOrderTestData', {
   flowName: 'paymentorder',
   menuOption: 'HPORDM',
   function: 'Add',

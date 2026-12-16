@@ -4,16 +4,28 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { PaymentOrderPage } from '../../pages/CoreBanking/PaymentOrderPage';
 import { CREDENTIALS } from '../../../data/credentials';
-import { writeSharedState, getSharedValue } from '../../helpers/sharedState';
+import { writeSharedState, getSharedValue, getInstanceResult, saveInstanceResult } from '../../helpers/sharedState';
 import { setupDialogHandlers } from '../../config/crmSetup';
 import { captureEvidence } from '../../helpers/evidence';
 import { getApplicationDate } from '../../helpers/common';
 import { HPORDM_TEST_DATA } from '../../config/excelTestData';
+import { runHpordmHccsPrevalidation } from './hpordmPrevalidation';
 
 const SHARED_ACCOUNT_ID = getSharedValue<string>('accountId');
 if (SHARED_ACCOUNT_ID) console.log(`[SharedState] Using debit/charging account from previous run: ${SHARED_ACCOUNT_ID}`);
 
-const RAW_SCENARIOS = HPORDM_TEST_DATA.paymentOrderTestData;
+const REQUESTED_INSTANCES = new Set(
+  String(process.env.INSTANCES || process.env.INSTANCE || '')
+    .split(/[,\s;|]+/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+);
+
+const RAW_SCENARIOS = HPORDM_TEST_DATA.paymentOrderTestData.filter(
+  (scenario: any) =>
+    String(scenario.function).trim().toLowerCase() === 'add' &&
+    (REQUESTED_INSTANCES.size === 0 || REQUESTED_INSTANCES.has(String(scenario.instance)))
+);
 
 const SCENARIOS = RAW_SCENARIOS.map((scenario: any) => ({
   ...scenario,
@@ -22,6 +34,14 @@ const SCENARIOS = RAW_SCENARIOS.map((scenario: any) => ({
     debitAccount: scenario.data?.debitAccount ?? SHARED_ACCOUNT_ID ?? '',
   },
 }));
+
+function resolveRequiredExcelDate(value: unknown, businessDate: string, fieldName: string, scenarioName: string): string {
+  const excelValue = String(value ?? '').trim();
+  if (!excelValue) {
+    throw new Error(`HPORDM Excel column '${fieldName}' is required for scenario '${scenarioName}'`);
+  }
+  return excelValue.toUpperCase() === 'BUSINESS_DATE' ? businessDate : excelValue;
+}
 
 test.use({ ignoreHTTPSErrors: true, actionTimeout: 30000 });
 
@@ -40,6 +60,8 @@ for (const scenario of SCENARIOS) {
   console.log('Selecting Core Server...');
   await accountPage.selectCoreServer();
 
+  await runHpordmHccsPrevalidation(accountPage, scenario);
+
   // Step 2: Type menu option "HPORDM".
   console.log('Searching for HPORDM...');
   await accountPage.searchTransactionManagement(scenario.menuOption);
@@ -47,16 +69,49 @@ for (const scenario of SCENARIOS) {
 
   // Step 3: Function - Add, Payment product - customer transfer, click GO.
   console.log('Selecting Add function...');
-  await accountPage.selectFunction(scenario.function || 'Add');
+  await accountPage.selectFunction(scenario.function);
   const businessDate = await getApplicationDate(page);
+  const inputData = {
+    ...scenario.data,
+    requestedExecutionDate: resolveRequiredExcelDate(
+      scenario.data.requestedExecutionDate,
+      businessDate,
+      'requestedExecutionDate',
+      scenario.name
+    ),
+    debitValueDate: resolveRequiredExcelDate(
+      scenario.data.debitValueDate,
+      businessDate,
+      'debitValueDate',
+      scenario.name
+    ),
+    debitExecutionDate: resolveRequiredExcelDate(
+      scenario.data.debitExecutionDate,
+      businessDate,
+      'debitExecutionDate',
+      scenario.name
+    ),
+    creditExecutionDate: resolveRequiredExcelDate(
+      scenario.data.creditExecutionDate,
+      businessDate,
+      'creditExecutionDate',
+      scenario.name
+    ),
+    creditValueDate: resolveRequiredExcelDate(
+      scenario.data.creditValueDate,
+      businessDate,
+      'creditValueDate',
+      scenario.name
+    ),
+  };
   console.log(`Business date: ${businessDate}`);
-  await captureEvidence(page, `Step 3: Add function opened (${scenario.name})`, { function: 'Add', paymentProduct: scenario.data.paymentProduct, businessDate });
+  await captureEvidence(page, `Step 3: Add function opened (${scenario.name})`, { function: 'Add', paymentProduct: inputData.paymentProduct, businessDate });
   console.log('Selecting Payment product...');
-  await paymentOrderPage.selectPaymentProduct(scenario.data.paymentProduct);
+  await paymentOrderPage.selectPaymentProduct(inputData.paymentProduct);
   console.log('Clicking product Go...');
   await paymentOrderPage.clickProductGo();
   await page.waitForTimeout(3000);
-  await captureEvidence(page, `Step 3: Product opened (${scenario.name})`, { function: 'Add', paymentProduct: scenario.data.paymentProduct, businessDate });
+  await captureEvidence(page, `Step 3: Product opened (${scenario.name})`, { function: 'Add', paymentProduct: inputData.paymentProduct, businessDate });
 
   // Assertion: remittance entry form loaded
   const remittanceFormText = await paymentOrderPage.getPageText();
@@ -64,60 +119,61 @@ for (const scenario of SCENARIOS) {
 
   // Step 4-9: Remittance header details.
   console.log('Entering debit account...');
-  await paymentOrderPage.enterDebitAccount(scenario.data.debitAccount);
+  await paymentOrderPage.enterDebitAccount(inputData.debitAccount);
   console.log('Entering requested execution date...');
-  await paymentOrderPage.enterRequestedExecutionDate(businessDate);
+  await paymentOrderPage.enterRequestedExecutionDate(inputData.requestedExecutionDate);
   console.log('Entering remittance CCY/AMT...');
-  await paymentOrderPage.selectRemittanceCcy(scenario.data.ccy);
-  await paymentOrderPage.enterRemittanceAmount(scenario.data.amount);
-  if (scenario.data.needsUsdPopup) {
+  await paymentOrderPage.selectRemittanceCcy(inputData.ccy);
+  await paymentOrderPage.enterRemittanceAmount(inputData.amount);
+  if (inputData.needsUsdPopup || inputData.exchangeRate) {
     console.log('Handling USD popup/rate code...');
     await page.waitForTimeout(3000);
-    await paymentOrderPage.selectRateCodeIfPresent(scenario.data.rateCode);
+    await paymentOrderPage.selectRateCodeIfPresent(inputData.rateCode);
     await page.waitForTimeout(2000);
   }
   console.log('Entering debit value date...');
-  await paymentOrderPage.enterDebitValueDate(businessDate);
+  await paymentOrderPage.enterDebitValueDate(inputData.debitValueDate);
   console.log('Entering charging account...');
-  await paymentOrderPage.enterChargingAccount(scenario.data.debitAccount);
+  await paymentOrderPage.enterChargingAccount(inputData.chargingAccount || inputData.debitAccount);
   console.log('Entering debit execution date...');
-  await paymentOrderPage.enterDebitExecutionDate(businessDate);
+  await paymentOrderPage.enterDebitExecutionDate(inputData.debitExecutionDate);
   console.log('Entering credit execution date...');
-  await paymentOrderPage.enterCreditExecutionDate(businessDate);
+  await paymentOrderPage.enterCreditExecutionDate(inputData.creditExecutionDate);
   console.log('Entering credit value date...');
-  await paymentOrderPage.enterCreditValueDate(businessDate);
+  await paymentOrderPage.enterCreditValueDate(inputData.creditValueDate);
   await page.waitForTimeout(1000);
-  await captureEvidence(page, `Step 4-9: Remittance header filled (${scenario.name})`, { debitAccount: scenario.data.debitAccount, ccy: scenario.data.ccy, amount: scenario.data.amount, debitValueDate: businessDate, creditValueDate: businessDate });
+  await captureEvidence(page, `Step 4-9: Remittance header filled (${scenario.name})`, { debitAccount: inputData.debitAccount, ccy: inputData.ccy, amount: inputData.amount, debitValueDate: inputData.debitValueDate, creditValueDate: inputData.creditValueDate });
 
   // Step 10: Beneficiary customer details.
   console.log('Entering beneficiary details...');
-  await paymentOrderPage.selectBeneficiaryAddressType(scenario.data.beneficiaryAddressType);
-  if (scenario.data.beneficiaryBic) {
-    await paymentOrderPage.enterBeneficiaryBic(scenario.data.beneficiaryBic);
+  await paymentOrderPage.selectBeneficiaryAddressType(inputData.beneficiaryAddressType);
+  if (inputData.beneficiaryBic) {
+    await paymentOrderPage.enterBeneficiaryBic(inputData.beneficiaryBic);
   }
-  if (scenario.data.beneficiaryName) {
-    await paymentOrderPage.enterBeneficiaryName(scenario.data.beneficiaryName);
+  if (inputData.beneficiaryName) {
+    await paymentOrderPage.enterBeneficiaryName(inputData.beneficiaryName);
   }
-  if (scenario.data.beneficiaryAddress) {
-    await paymentOrderPage.enterBeneficiaryAddress(scenario.data.beneficiaryAddress);
+  if (inputData.beneficiaryAddress) {
+    await paymentOrderPage.enterBeneficiaryAddress(inputData.beneficiaryAddress);
   }
-  await paymentOrderPage.enterBeneficiaryAccountId(scenario.data.beneficiaryAccountId);
-  await paymentOrderPage.enterBeneficiaryCountry(scenario.data.beneficiaryCountry || scenario.data.country);
+  await paymentOrderPage.enterBeneficiaryAccountId(inputData.beneficiaryAccountId);
+  await paymentOrderPage.enterBeneficiaryCountry(inputData.beneficiaryCountry || inputData.country);
 
   // Step 11: Account with institution - Address type F, BIC (auto-populates bank/branch), Country.
   console.log('Entering institution details...');
-  await paymentOrderPage.selectInstitutionAddressType(scenario.data.institutionAddressType);
-  await paymentOrderPage.enterBic(scenario.data.bic);
-  await paymentOrderPage.enterCountry(scenario.data.country);
-  await captureEvidence(page, `Step 10-11: Beneficiary and institution details (${scenario.name})`, { beneficiaryAccountId: scenario.data.beneficiaryAccountId, bic: scenario.data.bic, country: scenario.data.country, institutionAddressType: scenario.data.institutionAddressType });
+  await paymentOrderPage.selectInstitutionAddressType(inputData.institutionAddressType);
+  await paymentOrderPage.enterBic(inputData.bic);
+  await paymentOrderPage.enterCountry(inputData.country);
+  await paymentOrderPage.applyExtendedExcelFields(inputData);
+  await captureEvidence(page, `Step 10-11: Beneficiary and institution details (${scenario.name})`, { beneficiaryAccountId: inputData.beneficiaryAccountId, bic: inputData.bic, country: inputData.country, institutionAddressType: inputData.institutionAddressType });
 
   // Credit / charge details.
   console.log('Entering credit and charge details...');
-  await paymentOrderPage.selectPaymentMethod(scenario.data.paymentMethod);
+  await paymentOrderPage.selectPaymentMethod(inputData.paymentMethod);
   await paymentOrderPage.clickFetchCharges();
   await page.waitForTimeout(2000);
 
-  await paymentOrderPage.selectChargeOption(scenario.data.chargeOption);
+  await paymentOrderPage.selectChargeOption(inputData.chargeOption);
   await page.waitForTimeout(1000);
 
   console.log('Viewing and submitting charge details...');
@@ -125,7 +181,7 @@ for (const scenario of SCENARIOS) {
   await page.waitForTimeout(3000);
   await paymentOrderPage.clickChargeSubmit();
   await page.waitForTimeout(3000);
-  await captureEvidence(page, `Step: Charges submitted (${scenario.name})`, { chargeOption: scenario.data.chargeOption });
+  await captureEvidence(page, `Step: Charges submitted (${scenario.name})`, { chargeOption: inputData.chargeOption });
 
   console.log('Visiting reimbursement details tab...');
   await paymentOrderPage.clickReimbursementDetailsTab();
@@ -134,14 +190,14 @@ for (const scenario of SCENARIOS) {
   await page.waitForTimeout(2000);
 
   console.log('Syncing form values...');
-  await paymentOrderPage.syncRemittanceValues(scenario.data, businessDate);
+  await paymentOrderPage.syncRemittanceValues(inputData, businessDate);
 
-  if (scenario.data.needsUsdPopup) {
+  if (inputData.needsUsdPopup || inputData.exchangeRate) {
     await paymentOrderPage.dumpFinwHtml('ach-fcc-finw.html');
   }
 
   console.log('Preparing main submit...');
-  await paymentOrderPage.prepareMainSubmit(scenario.data);
+  await paymentOrderPage.prepareMainSubmit(inputData);
   await page.waitForTimeout(2000);
 
   console.log('Submitting payment order on main page...');
@@ -161,17 +217,29 @@ for (const scenario of SCENARIOS) {
   await captureEvidence(page, `Step: Payment order submitted (${scenario.name})`, { paymentOrderId, status: 'added successfully' });
   expect(paymentOrderId, 'Payment order ID must be generated').toMatch(/\d{6,}/);
   if (paymentOrderId) {
-    writeSharedState({ [scenario.sharedKey]: paymentOrderId });
+    saveInstanceResult(
+      scenario.instance,
+      { status: 'passed', paymentOrderId },
+      'paymentorder'
+    );
+    if (scenario.sharedKey) {
+      writeSharedState({ [scenario.sharedKey]: paymentOrderId });
+    }
   }
 
   console.log('Logging out...');
   await homePage.logout();
   });
 
+  if (!scenario.sharedKey) continue;
+
   test(`HPORDM - verify payment order (${scenario.name} - instance ${scenario.instance})`, async ({ page }) => {
     test.setTimeout(900000);
 
-    const paymentOrderId = getSharedValue((state: any) => (state as any)[scenario.sharedKey] as string | undefined) ?? '';
+    const paymentOrderId =
+      getInstanceResult(scenario.instance, 'paymentorder')?.paymentOrderId ??
+      getSharedValue((state: any) => (state as any)[scenario.sharedKey] as string | undefined) ??
+      '';
     if (paymentOrderId) console.log(`[SharedState] [${scenario.name}] Using Payment Order ID: ${paymentOrderId}`);
 
     expect(paymentOrderId, 'Payment order ID must be available for verification').toMatch(/\d{6,}/);

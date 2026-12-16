@@ -4,23 +4,35 @@ import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { PaymentOrderPage } from '../../pages/CoreBanking/PaymentOrderPage';
 import { CREDENTIALS } from '../../../data/credentials';
-import { getSharedValue } from '../../helpers/sharedState';
+import { getSharedValue, getInstanceResult } from '../../helpers/sharedState';
 import { setupDialogHandlers } from '../../config/crmSetup';
-import COMMON_DATA from '../../../data/common-data.json';
+import { HPORDM_TEST_DATA } from '../../config/excelTestData';
+import { captureEvidence } from '../../helpers/evidence';
+import { runHpordmHccsPrevalidation } from './hpordmPrevalidation';
 
-const SCENARIOS = ((COMMON_DATA as any).paymentOrderTestData ?? []).map((scenario: any) => ({
-  name: scenario.name,
-  sharedKey: scenario.sharedKey,
-  data: scenario.data ?? {},
-}));
+const REQUESTED_INSTANCES = new Set(
+  String(process.env.INSTANCES || process.env.INSTANCE || '')
+    .split(/[,\s;|]+/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+);
+
+const SCENARIOS = HPORDM_TEST_DATA.paymentOrderTestData.filter(
+  (scenario: any) =>
+    String(scenario.function).trim().toLowerCase() === 'add' &&
+    (REQUESTED_INSTANCES.size === 0 || REQUESTED_INSTANCES.has(String(scenario.instance)))
+);
 
 test.use({ ignoreHTTPSErrors: true, actionTimeout: 30000 });
 
 for (const scenario of SCENARIOS) {
-  test(`HPORDM - verify payment order (${scenario.name})`, async ({ page }) => {
+  test(`HPORDM - verify payment order (${scenario.name} - instance ${scenario.instance})`, async ({ page }) => {
     test.setTimeout(900000);
 
-    const paymentOrderId = getSharedValue((state: any) => (state as any)[scenario.sharedKey] as string | undefined) ?? '';
+    const paymentOrderId =
+      getInstanceResult(scenario.instance, 'paymentorder')?.paymentOrderId ??
+      getSharedValue((state: any) => (state as any)[scenario.sharedKey] as string | undefined) ??
+      '';
     if (paymentOrderId) console.log(`[SharedState] [${scenario.name}] Using Payment Order ID: ${paymentOrderId}`);
 
     expect(paymentOrderId, 'Payment order ID must be available for verification').toMatch(/\d{6,}/);
@@ -36,6 +48,8 @@ for (const scenario of SCENARIOS) {
   console.log('Selecting Core Server...');
   await accountPage.selectCoreServer();
 
+  await runHpordmHccsPrevalidation(accountPage, scenario);
+
   // Step 2: Type menu option "HPORDM".
   console.log('Searching for HPORDM...');
   await accountPage.searchTransactionManagement('HPORDM');
@@ -49,6 +63,9 @@ for (const scenario of SCENARIOS) {
   console.log('Clicking Go...');
   await paymentOrderPage.clickGo();
   await page.waitForTimeout(3000);
+  await captureEvidence(page, `Before verifying payment order details (${scenario.name})`, {
+    paymentOrderId,
+  });
 
   // Step 4: Land on payment order page and validate all the details.
   console.log('Validating payment order details...');
@@ -69,12 +86,31 @@ for (const scenario of SCENARIOS) {
     expect(pageText).toContain(scenario.data.ourCorrespondentBankCode);
   }
 
+  console.log('Visiting Payment Order tab...');
+  await paymentOrderPage.clickPaymentOrderTab();
+  await page.waitForTimeout(2000);
+  await captureEvidence(page, `Payment Order tab before reimbursement (${scenario.name})`);
+
+  console.log('Visiting reimbursement information tab after Payment Order tab...');
+  await paymentOrderPage.clickReimbursementDetailsTab();
+  await page.waitForTimeout(2000);
+  await captureEvidence(page, `Reimbursement Details tab during verification (${scenario.name})`);
+
+  console.log('Returning to Payment Order tab before verification submit...');
+  await paymentOrderPage.clickPaymentOrderTab();
+  await page.waitForTimeout(2000);
+  await captureEvidence(page, `Payment Order tab after reimbursement (${scenario.name})`);
+
   // Step 7: Click Submit - Payment order is verified successfully.
   console.log('Submitting verification...');
   await paymentOrderPage.clickMainSubmit();
   await page.waitForTimeout(3000);
 
   const status = await paymentOrderPage.getPageText();
+  await captureEvidence(page, `After verifying payment order (${scenario.name})`, {
+    paymentOrderId,
+    statusPreview: status.substring(0, 500),
+  });
   expect(status.toLowerCase()).toContain('verified');
   expect(status.toLowerCase()).not.toMatch(/fatal|core dump|internal server error|invalid field value|failed/);
   console.log('Status after submit:', status.substring(0, 200));

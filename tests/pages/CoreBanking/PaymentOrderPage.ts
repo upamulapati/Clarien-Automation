@@ -563,6 +563,12 @@ export class PaymentOrderPage {
 
   }
 
+  async enterRemarks(remarks: string) {
+
+    await this.fillByName('pordm.pRemarks', remarks);
+
+  }
+
 
 
   async enterDebitValueDate(date: string) {
@@ -740,6 +746,77 @@ export class PaymentOrderPage {
   async enterCountry(country: string) {
 
     await this.fillByName('pordm.awiCntryCode', country);
+
+  }
+
+  async applyExtendedExcelFields(data: any) {
+
+    const fields: Array<[string, unknown]> = [
+      ['pordm.instructedCrncy', data.paymentCurrency],
+      ['pordm.instructedAmt', data.paymentAmount],
+      ['pordm.tresExchRate', data.treasuryRate],
+      ['pordm.exchRate', data.exchangeRate],
+      ['pordm.pRemarks', data.remarks],
+      ['pordm.benefPartyAddress2', data.beneficiaryAddressLine2],
+      ['pordm.benefPartyAddress3', data.beneficiaryAddressLine3],
+      ['pordm.interInstnAddrInd', data.intermediaryAddressType],
+      ['pordm.interInstnName', data.intermediaryName],
+      ['pordm.interInstnAddress1', data.intermediaryAddressLine1],
+      ['pordm.interInstnAddress2', data.intermediaryAddressLine2],
+      ['pordm.interInstnAddress3', data.intermediaryAddressLine3],
+      ['pordm.interInstnCntryCode', data.intermediaryCountry],
+      ['pordm.ourCorrespBic', data.ourCorrespondentBic],
+      ['pordm.ourCorrespBankCode', data.ourCorrespondentBankCode],
+      ['pordm.ourCorrespBranchCode', data.ourCorrespondentBranchCode],
+      ['pordm.crAcct', data.creditAccountId],
+      ['pordm.drexchRate', data.creditFxRate],
+      ['pordm.tresDrRate', data.creditTreasuryRate],
+      ['pordm.chrgEventId', data.chargeCode],
+      ['pordm.remitInfo1', data.remittanceInfoLine1],
+      ['pordm.remitInfo2', data.remittanceInfoLine2],
+      ['pordm.remitInfo3', data.remittanceInfoLine3],
+      ['pordm.remitInfo4', data.remittanceInfoLine4],
+    ];
+    const radios: Array<[string, unknown]> = [
+      ['pordm.lienMarkedFlg', data.lienFlag],
+      ['pordm.todGrantedFlg', data.todFlag],
+      ['pordm.suspendFlg', data.suspendFlag],
+      ['pordm.pymtDerivationMethod', data.paymentDerivationMethod],
+      ['pordm.netCharges', data.netCharges],
+      ['pordm.waiverCharges', data.waiveCharges],
+      ['pordm.repairCharges', data.repairCharges],
+    ];
+
+    await this.getFinwFrame().evaluate(({ fields, radios }) => {
+      const setValue = (name: string, rawValue: unknown) => {
+        if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') return;
+        const value = String(rawValue);
+        document.querySelectorAll(`input[name="${name}"], select[name="${name}"], textarea[name="${name}"]`)
+          .forEach((rawElement: Element) => {
+            const element = rawElement as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+            element.disabled = false;
+            if ('readOnly' in element) element.readOnly = false;
+            element.value = value;
+            element.dispatchEvent(new Event('input', { bubbles: true }));
+            element.dispatchEvent(new Event('change', { bubbles: true }));
+            element.dispatchEvent(new FocusEvent('blur'));
+          });
+      };
+      const setRadio = (name: string, rawValue: unknown) => {
+        if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') return;
+        const value = String(rawValue).toUpperCase();
+        document.querySelectorAll(`input[type="radio"][name="${name}"]`)
+          .forEach((rawElement: Element) => {
+            const element = rawElement as HTMLInputElement;
+            element.disabled = false;
+            element.checked = element.value.toUpperCase() === value;
+            if (element.checked) element.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+      };
+
+      fields.forEach(([name, value]) => setValue(name, value));
+      radios.forEach(([name, value]) => setRadio(name, value));
+    }, { fields, radios });
 
   }
 
@@ -1135,6 +1212,7 @@ export class PaymentOrderPage {
   async syncRemittanceValues(data: any, businessDate: string) {
 
     this.currentData = data;
+    await this.applyExtendedExcelFields(data);
 
     const after = await this.getFinwFrame().evaluate(async (args) => {
 
@@ -1170,27 +1248,27 @@ export class PaymentOrderPage {
 
       set('pordm.drAcct', data.debitAccount);
 
-      set('pordm.chrgAcct', data.debitAccount);
+      set('pordm.chrgAcct', data.chargingAccount || data.debitAccount);
 
-      set('pordm.reqExecutionDate', businessDate);
+      set('pordm.reqExecutionDate', data.requestedExecutionDate);
 
-      set('pordm.reqExecutionDate_ui', businessDate);
+      set('pordm.reqExecutionDate_ui', data.requestedExecutionDate);
 
-      set('pordm.drValueDate', businessDate);
+      set('pordm.drValueDate', data.debitValueDate);
 
-      set('pordm.drValueDate_ui', businessDate);
+      set('pordm.drValueDate_ui', data.debitValueDate);
 
-      set('pordm.drExecutionDate', businessDate);
+      set('pordm.drExecutionDate', data.debitExecutionDate);
 
-      set('pordm.drExecutionDate_ui', businessDate);
+      set('pordm.drExecutionDate_ui', data.debitExecutionDate);
 
-      set('pordm.crExecutionDate', businessDate);
+      set('pordm.crExecutionDate', data.creditExecutionDate);
 
-      set('pordm.crExecutionDate_ui', businessDate);
+      set('pordm.crExecutionDate_ui', data.creditExecutionDate);
 
-      set('pordm.crValueDate', businessDate);
+      set('pordm.crValueDate', data.creditValueDate);
 
-      set('pordm.crValueDate_ui', businessDate);
+      set('pordm.crValueDate_ui', data.creditValueDate);
 
       set('pordm.remitCrncy', data.ccy);
 
@@ -1230,14 +1308,16 @@ export class PaymentOrderPage {
 
         set('pordm.exchRateCode', data.rateCode);
 
-        const rateValue = (f.querySelector('input[name="pordm.exchRate"]') as any)?.value || data.exchRate || '';
+        const rateValue = (f.querySelector('input[name="pordm.exchRate"]') as any)?.value || data.exchangeRate || data.exchRate || '';
 
-        const finalRate = (rateValue && rateValue !== '0.0000' && rateValue !== '0') ? rateValue : '1.0000';
+        const finalRate = data.exchangeRate || rateValue;
 
-        set('pordm.drexchRate', data.drexchRate || finalRate);
-        set('pordm.exchRate', finalRate);
+        if (data.creditFxRate || data.drexchRate || finalRate) {
+          set('pordm.drexchRate', data.creditFxRate || data.drexchRate || finalRate);
+        }
+        if (finalRate) set('pordm.exchRate', finalRate);
 
-        if (data.drexchRate) set('pordm.drexchRate', data.drexchRate);
+        if (data.creditFxRate || data.drexchRate) set('pordm.drexchRate', data.creditFxRate || data.drexchRate);
 
       }
 
@@ -1255,7 +1335,7 @@ export class PaymentOrderPage {
 
       set('pordm.benefPartyAddress1', data.beneficiaryAddress || '');
 
-      set('pordm.benefPartyCntryCode', data.country);
+      set('pordm.benefPartyCntryCode', data.beneficiaryCountry || data.country);
 
       set('pordm.benefPartyAddrInd', data.beneficiaryAddressType);
 
@@ -1291,9 +1371,9 @@ export class PaymentOrderPage {
 
         };
 
-        setRadio('netCharges', 'N');
-
-        setRadio('repairCharges', 'N');
+        setRadio('netCharges', data.netCharges);
+        setRadio('waiverCharges', data.waiveCharges);
+        setRadio('repairCharges', data.repairCharges);
 
       } catch (e) {}
 
@@ -1403,10 +1483,10 @@ export class PaymentOrderPage {
       const getEl = (n: string) => objForm[n] || (window as any)[n] || null;
 
       const fallbackRateCode = currentData?.rateCode;
-      const rateCode = getEl('exchRateCode')?.value || getEl('drexchRateCode')?.value || fallbackRateCode || 'TTB';
+      const rateCode = getEl('exchRateCode')?.value || getEl('drexchRateCode')?.value || fallbackRateCode || '';
 
-      const fallbackRate = currentData?.exchRate || currentData?.drexchRate;
-      const rate = getEl('exchRate')?.value || getEl('drexchRate')?.value || fallbackRate || '1.0000';
+      const fallbackRate = currentData?.exchangeRate || currentData?.creditFxRate || currentData?.exchRate || currentData?.drexchRate;
+      const rate = getEl('exchRate')?.value || getEl('drexchRate')?.value || fallbackRate || '';
 
       const setVal = (n: string, v: string) => {
         const el = objForm[n] || (window as any)[n];
@@ -1418,10 +1498,15 @@ export class PaymentOrderPage {
         }
       };
 
-      setVal('exchRateCode', rateCode);
-      setVal('drexchRateCode', rateCode);
-      setVal('exchRate', rate);
-      setVal('drexchRate', rate);
+      if (rateCode) {
+        setVal('exchRateCode', rateCode);
+        setVal('drexchRateCode', rateCode);
+      }
+      if (rate) {
+        setVal('exchRate', rate);
+        setVal('drexchRate', rate);
+      }
+      if (currentData?.chargeCode) setVal('chrgEventId', currentData.chargeCode);
 
       if (currentData?.paymentMethod && !getEl('routedPaysysId')?.value) {
         setVal('routedPaysysId', currentData.paymentMethod);
@@ -1457,6 +1542,8 @@ export class PaymentOrderPage {
 
     // Refresh prev variables and re-apply mandatory values right before the real Submit.
     await this.prepareForSubmit();
+
+    await this.applyExtendedExcelFields(data);
 
     await this.ensurePreSubmitValues();
 
@@ -1541,6 +1628,25 @@ export class PaymentOrderPage {
 
   }
 
+  async clickOkIfPresent(): Promise<boolean> {
+
+    const okButton = this.getFinwFrame().locator(
+      '#OK, #Ok, #ok, input[type="button"][value="OK" i], ' +
+      'input[type="submit"][value="OK" i], button:has-text("OK"), a:has-text("OK")'
+    ).first();
+
+    if (await okButton.count().catch(() => 0) === 0) {
+      console.log('No in-page OK button found; any JavaScript dialog was handled automatically');
+      return false;
+    }
+
+    await okButton.click();
+    await this.page.waitForTimeout(1000);
+    console.log('Clicked HPORDM OK button');
+    return true;
+
+  }
+
 
 
   async dumpFinwHtml(filename: string) {
@@ -1607,7 +1713,7 @@ export class PaymentOrderPage {
 
 
 
-  async submitReimbursementDetails() {
+  async clickPaymentOrderTab() {
 
     try {
 
@@ -1638,6 +1744,12 @@ export class PaymentOrderPage {
       console.log('Could not return to Payment Order tab:', e);
 
     }
+
+  }
+
+  async submitReimbursementDetails() {
+
+    await this.clickPaymentOrderTab();
 
   }
 
@@ -1815,4 +1927,3 @@ export class PaymentOrderPage {
   }
 
 }
-

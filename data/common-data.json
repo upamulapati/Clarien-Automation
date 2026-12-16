@@ -1,10 +1,10 @@
 {
   "credentials": {
-    "username": "finacle-test13",
-    "password": "Infy@123"
+    "username": "finacletest18",
+    "password": "clarien@1234"
   },
   "secondCredentials": {
-    "username": "finacletest4",
+    "username": "finacletest14",
     "password": "clarien@123"
   },
   "thirdCredentials": {
@@ -12,9 +12,9 @@
     "password": "Infy@123"
   },
   "verifierCredentials": {
-    "username": "finacletest13",
-    "password": "Infy@123"
-  },
+    "username": "finacletest14",
+    "password": "clarien@1234"
+  },  
   "savingsModificationCredentials": {
     "username": "finacletest5",
     "password": "Infy@123"

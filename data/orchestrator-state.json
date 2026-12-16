@@ -1,11 +1,11 @@
 {
   "flows": {
-    "standinginstructions": {
+    "paymentorder": {
       "activeInstances": [
-        "10"
+        "23"
       ],
       "successfulInstances": [
-        "10"
+        "23"
       ],
       "instanceOutputs": {}
     }
