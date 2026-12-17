@@ -1,9 +1,6 @@
 import { Frame, Page, test } from '@playwright/test';
-import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-
-const testScreenshotHashes = new Map<string, Set<string>>();
 
 async function waitForUiToSettle(page: Page): Promise<void> {
   const start = Date.now();
@@ -34,10 +31,6 @@ async function waitForUiToSettle(page: Page): Promise<void> {
   }
   await page.waitForTimeout(600);
 }
-
-// Suppress rapid duplicate evidence captures for the same logical step within a test.
-const recentCaptures = new Map<string, number>();
-const MIN_DUPLICATE_INTERVAL_MS = 5000;
 
 /**
  * Collect the current values of all visible input, select and textarea
@@ -131,18 +124,7 @@ export async function captureEvidence(
 ): Promise<void> {
   if (!page || page.isClosed?.()) return;
   const info = test.info();
-  const testId = (info as any).testId || info.title || 'unknown';
-
-  // Skip rapid duplicate captures of the same step in the same test to avoid
-  // bloating the Allure report with redundant screenshots.
-  const dedupeKey = `${testId}:${step}`;
   const now = Date.now();
-  const last = recentCaptures.get(dedupeKey);
-  if (last && now - last < MIN_DUPLICATE_INTERVAL_MS) {
-    console.log(`📸 Evidence skipped (recent duplicate): ${step}`);
-    return;
-  }
-  recentCaptures.set(dedupeKey, now);
 
   const safeStep = step.replace(/[^a-zA-Z0-9_-]+/g, '_');
   const timestamp = now;
@@ -162,20 +144,6 @@ export async function captureEvidence(
   if (!fs.existsSync(screenshotPath)) {
     return;
   }
-
-  // Deduplicate exact duplicate screenshots within the same test.
-  const screenshotBuffer = await fs.promises.readFile(screenshotPath);
-  const hash = createHash('sha256').update(screenshotBuffer).digest('hex');
-  if (!testScreenshotHashes.has(testId)) {
-    testScreenshotHashes.set(testId, new Set<string>());
-  }
-  const hashes = testScreenshotHashes.get(testId)!;
-  if (hashes.has(hash)) {
-    await fs.promises.unlink(screenshotPath).catch(() => {});
-    console.log(`📸 Skipping duplicate evidence: ${step}`);
-    return;
-  }
-  hashes.add(hash);
 
   // Auto-capture the visible page data when none is supplied so business users
   // can see the values that were entered or displayed at that step.

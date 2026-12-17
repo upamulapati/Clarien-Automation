@@ -350,7 +350,8 @@ function renderTest(result, seenImageHashes = new Set()) {
     const file = readAttachment(img.source);
     if (!file) continue;
     const hash = crypto.createHash('sha256').update(file).digest('hex');
-    if (seenImageHashes.has(hash)) continue;
+    // Render every explicitly attached evidence screenshot, even when two
+    // captures are visually identical (for example, required before/after evidence).
     seenImageHashes.add(hash);
     stepNumber++;
     const stepData = dataByStep.get(getAttachmentStep(img.name));

@@ -124,6 +124,7 @@ function resetSuiteSharedState(suite) {
     'htmSavedTransactionId',
     'htmFinalTransactionId',
     'htmChequeTransactionId',
+    'standingInstructionId',
   ];
   for (const k of txKeys) {
     delete state[k];
@@ -144,12 +145,34 @@ function resetSuiteSharedState(suite) {
   if (suite) {
     state[suite] = { instances: {} };
   }
+
+  // Remove any top-level generated IDs for this suite so a new run cannot pick up
+  // stale values from shared-state.json.
+  const topLevelGeneratedIds = [
+    'standingInstructionId',
+    'accountId',
+    'loanAccountId',
+    'loanAccountNumber',
+    'loanCifId',
+    'htmTransactionId',
+    'htmSavedTransactionId',
+    'htmFinalTransactionId',
+    'htmChequeTransactionId',
+  ];
+  for (const k of topLevelGeneratedIds) {
+    delete state[k];
+  }
+
   writeSharedState(state);
   console.log('[runOrchestrator] Reset transaction state in shared-state.json');
 }
 
-function getInstanceAccountId(state, suite, inst) {
-  return state?.[suite]?.instances?.[inst]?.accountId;
+function getInstanceOutputValue(state, suite, inst, key) {
+  const instData = state?.[suite]?.instances?.[inst];
+  if (!key) {
+    return instData?.accountId ?? instData?.standingInstructionId;
+  }
+  return instData?.[key] ?? instData?.accountId ?? instData?.standingInstructionId;
 }
 
 function setInstanceResult(state, suite, inst, result) {
@@ -372,7 +395,7 @@ function getInstanceFromResult(result) {
   return null;
 }
 
-function determineInstanceResults(spec, activeInstances, sinceTime) {
+function determineInstanceResults(spec, activeInstances, sinceTime, outputKey = 'accountId') {
   const raw = parseAllureResultsForSpec(spec, sinceTime);
   const allureResults = {};
 
@@ -425,7 +448,8 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
     let startTime = null;
     let endTime = null;
     let durationMs = 0;
-    let accountId;
+    let outputValue;
+    const resolvedOutputKey = outputKey || 'accountId';
 
     if (allureRes?.status === 'skipped' || sharedRes?.status === 'SKIPPED') {
       // A skipped downstream test normally means the upstream flow did not pass.
@@ -440,7 +464,7 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
       startTime = allureRes?.startTime || sharedRes?.startTime || new Date().toISOString();
       endTime = allureRes?.endTime || sharedRes?.endTime || new Date().toISOString();
       durationMs = allureRes?.durationMs || sharedRes?.durationMs || 0;
-      accountId = sharedRes?.accountId;
+      outputValue = getInstanceOutputValue(state, suiteName, inst, resolvedOutputKey);
     } else if (sharedRes?.status === 'passed' || sharedRes?.status === 'failed') {
       // Shared-state can be stale when the same suite runs multiple steps
       // (e.g. creation writes passed, then a later verification step fails).
@@ -456,7 +480,7 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
       startTime = allureRes?.startTime || sharedRes.startTime || new Date().toISOString();
       endTime = allureRes?.endTime || sharedRes.endTime || new Date().toISOString();
       durationMs = allureRes?.durationMs || sharedRes.durationMs || 0;
-      accountId = sharedRes.accountId;
+      outputValue = getInstanceOutputValue(state, suiteName, inst, resolvedOutputKey);
     } else if (allureRes) {
       status = allureRes.status;
       error = allureRes.error;
@@ -469,14 +493,14 @@ function determineInstanceResults(spec, activeInstances, sinceTime) {
 
     if (status === 'passed') {
       const passedResult = { status: 'passed' };
-      if (accountId != null) passedResult.accountId = accountId;
+      if (outputValue != null) passedResult[resolvedOutputKey] = outputValue;
       setInstanceResult(state, suiteName, inst, passedResult);
     } else if (status === 'failed') {
       setInstanceResult(state, suiteName, inst, { status: 'failed', error: error || 'Unknown failure' });
     } else if (status === 'SKIPPED') {
-      // Preserve the existing upstream accountId and record the skip reason.
+      // Preserve the existing upstream output and record the skip reason.
       const skippedResult = { status: 'SKIPPED', reason: error, error };
-      if (accountId != null) skippedResult.accountId = accountId;
+      if (outputValue != null) skippedResult[resolvedOutputKey] = outputValue;
       setInstanceResult(state, suiteName, inst, skippedResult);
     }
   }
@@ -567,12 +591,12 @@ function injectUpstreamOutputs(stepDataPath, instances, sharedStateIn, flowState
   }
 }
 
-function collectInstanceOutputs(activeInstances) {
+function collectInstanceOutputs(activeInstances, outputKey = 'accountId') {
   const state = readSharedState();
   const outputs = {};
   for (const inst of activeInstances) {
-    const accountId = getInstanceAccountId(state, suiteName, inst);
-    if (accountId != null) outputs[inst] = accountId;
+    const value = getInstanceOutputValue(state, suiteName, inst, outputKey);
+    if (value != null) outputs[inst] = value;
   }
   return outputs;
 }
@@ -760,7 +784,7 @@ function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, 
   };
 
   const successfulInstances = activeInstances.filter(inst => instanceResults[inst] && instanceResults[inst].status === 'passed');
-  const outputs = collectInstanceOutputs(successfulInstances);
+  const outputs = collectInstanceOutputs(successfulInstances, step.sharedStateOut);
   const newFlowState = {
     activeInstances,
     successfulInstances,
@@ -781,8 +805,8 @@ function cleanReports() {
       }
     });
 
-  // Remove stale orchestration manifests so the current run starts with clean metadata.
-  for (const file of [path.resolve(cwd, 'reports/.last-run.json'), path.resolve(cwd, 'data/orchestrator-state.json')]) {
+  // Remove stale orchestration manifests and shared state so the current run starts completely fresh.
+  for (const file of [path.resolve(cwd, 'reports/.last-run.json'), path.resolve(cwd, 'data/orchestrator-state.json'), sharedStateFile]) {
     if (fs.existsSync(file)) {
       try { fs.unlinkSync(file); } catch {}
     }
@@ -828,6 +852,8 @@ function main() {
   console.log(`\n[runOrchestrator] Executing flow "${suiteName}"`);
   console.log(`Steps: ${steps.map(s => path.basename(s.spec)).join(' -> ')}\n`);
 
+  let previousRequestedInstances = [];
+
   for (const step of steps) {
     const file = step.spec;
     if (!file || String(step.enabled).toUpperCase() === 'N') {
@@ -841,19 +867,26 @@ function main() {
     const isVerificationStep =
       String(step.spec || '').toLowerCase().includes('verification') ||
       step.sharedStateIn === 'transactionId';
+
+    const requestedInstances = step.dataRowId
+      ? parseInstances(step.dataRowId)
+      : flowState.successfulInstances.slice();
+
     let stepInstances;
     if (isVerificationStep) {
-      stepInstances = step.dataRowId
-        ? parseInstances(step.dataRowId)
-        : flowState.successfulInstances.slice();
-      if (flowState.successfulInstances.length > 0 && stepInstances.length > 0) {
+      stepInstances = requestedInstances.slice();
+      // Intersect with successful instances only when the verification step is
+      // verifying the same data rows as the previous step (e.g. transfer verify).
+      // If the verification has its own dataRowId (e.g. standing instruction
+      // verify after cancel/delete), run it with its own rows.
+      const requestedIds = requestedInstances.slice().sort((a, b) => Number(a) - Number(b)).join(',');
+      const prevIds = previousRequestedInstances.slice().sort((a, b) => Number(a) - Number(b)).join(',');
+      if (flowState.successfulInstances.length > 0 && stepInstances.length > 0 && requestedIds === prevIds) {
         const successful = new Set(flowState.successfulInstances);
         stepInstances = stepInstances.filter(inst => successful.has(inst));
       }
     } else {
-      stepInstances = step.dataRowId
-        ? parseInstances(step.dataRowId)
-        : flowState.successfulInstances.slice();
+      stepInstances = requestedInstances.slice();
     }
 
     if (stepInstances.length === 0) {
@@ -870,6 +903,7 @@ function main() {
     };
     const { stepResult, newFlowState } = runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, resolvedExcelPath);
     flowState = newFlowState;
+    previousRequestedInstances = requestedInstances.slice();
 
     const instanceResults = stepResult.instanceResults || {};
     const passedCount = stepInstances.filter(inst => instanceResults[inst]?.status === 'passed').length;
