@@ -32,6 +32,7 @@ test(`${SCREEN_CODE} - term deposit partial closure`, async ({ page }, testInfo)
   const status = await tdPage.partialClosure(SCREEN_CODE, ACCOUNT_ID, {
     withdrawalAmount: PARTIAL_WITHDRAWAL_AMT,
     repaymentAccountId: TERM_DEPOSIT_DATA.repaymentAccountId,
+    solId: TERM_DEPOSIT_DATA.solId,
   });
 
   try {

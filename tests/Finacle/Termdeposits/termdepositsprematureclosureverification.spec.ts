@@ -25,7 +25,7 @@ test(`${SCREEN_CODE} - term deposit premature closure verification`, async ({ pa
     throw new Error('prematureClosureAccountId is not configured in the term_deposits sheet');
   }
   expect(ACCOUNT_ID).toBe(EXPECTED_PREMATURE_CLOSURE_ACCOUNT);
-  const status = await tdPage.verifyClosure(SCREEN_CODE, ACCOUNT_ID);
+  const status = await tdPage.verifyClosure(SCREEN_CODE, ACCOUNT_ID, TERM_DEPOSIT_DATA.solId);
 
   console.log('====================================');
   console.log('CLOSURE VERIFICATION STATUS:', status ?? 'Closure authorization completed');

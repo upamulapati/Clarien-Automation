@@ -541,6 +541,34 @@ function normalizeTermDepositData(data: any): any {
     };
   }
 
+  // Rebuild nested tab sections from "Section Field" style flat columns
+  // (same naming convention as the topup_deposits worksheet).
+  const sections = [
+    'general',
+    'interestTax',
+    'scheme',
+    'renewalClosure',
+    'transaction',
+    'relatedParty',
+    'document',
+    'others',
+    'denomination',
+    'misCodes',
+    'renewalDetails',
+  ];
+  for (const section of sections) {
+    const sectionData: any = data[section] && typeof data[section] === 'object' ? { ...data[section] } : {};
+    for (const [key, value] of Object.entries(data)) {
+      const subKey = parseSectionKey(key, section);
+      if (subKey && !(subKey in sectionData) && value !== '' && value !== null && value !== undefined) {
+        sectionData[subKey] = value;
+      }
+    }
+    if (Object.keys(sectionData).length > 0) {
+      data[section] = sectionData;
+    }
+  }
+
   return data;
 }
 

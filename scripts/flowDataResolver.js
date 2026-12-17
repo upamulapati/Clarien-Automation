@@ -332,6 +332,7 @@ function resolve(dataSheet, dataRowId, outputPath, excelPath, workbook) {
     dataSheet === 'retail_loans' ? 'retailLoansData' :
     dataSheet === 'retail_loans_mod' ? 'retailLoansModData' :
     dataSheet === 'topup_deposits' ? 'topUpDepositTestData' :
+    dataSheet === 'term_deposits' ? 'termDepositTestData' :
     dataSheet === 'HPORDM' ? 'paymentOrderTestData' : 'data';
   const content = { [dataKey]: selected };
 

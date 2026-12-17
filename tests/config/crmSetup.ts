@@ -83,6 +83,31 @@ export function setupDialogHandlers(page: Page, lastDialogMessages?: string[]) {
       console.log(`Global popup handler: ${url.substring(url.lastIndexOf('/') + 1).substring(0, 80)}`);
 
       const popupTitle = (await popup.title().catch(() => '')) || '';
+      if (url.includes('fetch.jsp')) {
+        // Finacle lookup/fetch popups normally populate the opener's fields and
+        // self-close. If one lingers (e.g. VALACCTID for a prefilled account),
+        // click a result row or OK button so the value is committed, then close.
+        try {
+          await popup.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+          await popup.waitForTimeout(2000);
+          if (popup.isClosed()) return;
+          const choice = popup.locator('a[href*="return"], a[onclick*="return"], a[onclick*="select"], td a').first();
+          if (await choice.count().catch(() => 0) > 0) {
+            await choice.click({ timeout: 3000 }).catch(() => {});
+            await popup.waitForTimeout(1000);
+          }
+          if (!popup.isClosed()) {
+            const okBtn = popup.locator('input[type="button"], input[type="submit"], button')
+              .filter({ hasText: /^(OK|Accept|Select|Done|Close)$/i }).first();
+            if (await okBtn.count().catch(() => 0) > 0) {
+              await okBtn.click({ timeout: 3000 }).catch(() => {});
+              await popup.waitForTimeout(1000);
+            }
+          }
+          if (!popup.isClosed()) await popup.close().catch(() => {});
+          console.log('Handled fetch.jsp popup');
+        } catch (_) {}
+      }
       if (url.includes('excp_popup_screen') || /warning|exception/i.test(url) || /warning|exception/i.test(popupTitle)) {
         console.log(`excp/warning popup detected: ${url.substring(url.lastIndexOf('/') + 1).substring(0, 80)}`);
         try {
