@@ -14,7 +14,48 @@
       "purchaserAccountType": "SB",
       "purchaserAccount": "7500001517",
       "amount": "100",
-      "payee": "ABC enterprises"
+      "payee": "ABC enterprises",
+      "issueDate": "",
+      "valueDate": "",
+      "demandDraftSrNo": "",
+      "demandDraftNo": "",
+      "demandDraftAmtInHc": "",
+      "drawnOnBank": "CAGP8M",
+      "drawnOnBranch": "HMXXX",
+      "printSolId": "100",
+      "adviceMode": "",
+      "recordDelete": "No",
+      "adviceGenerationPreferential": "Immediate",
+      "remarks1": "TESTING",
+      "remarks2": "TESTING",
+      "beneficiaryAddress": {
+        "mailTo": "B - Beneficiary",
+        "addressLine1": "BERMUDS",
+        "addressLine2": "BERMUDS",
+        "addressLine3": "BERMUDA",
+        "city": "BM001",
+        "state": "999",
+        "country": "BM",
+        "postalCode": "SB 44",
+        "phoneNo": "04424242442",
+        "telexNo": "",
+        "faxNo": "",
+        "emailId": "test@gmail.com",
+        "modeOfDelivery": "N - No Dispatch",
+        "paymentDetails": "TEST",
+        "adviceDetails": "TEST"
+      },
+      "feeDetails": {
+        "commissionAccountId": "7500001517",
+        "ccy": "BMD",
+        "chequeDetails": "",
+        "chequeDetails2": "",
+        "chequeDate": "",
+        "transactionReportCode": ""
+      },
+      "solId": "100",
+      "denominationValue": "",
+      "denominationQuantity": ""
     },
     {
       "instance": 2,
@@ -23,7 +64,10 @@
       "sharedKey": "demandDraftId",
       "menuOption": "HDDMI",
       "function": "Post",
-      "enabled": "Y"
+      "enabled": "Y",
+      "solId": "100",
+      "denominationValue": "",
+      "denominationQuantity": ""
     },
     {
       "instance": 3,
@@ -33,7 +77,10 @@
       "menuOption": "HDDC",
       "function": "Cancel",
       "enabled": "Y",
-      "transactionType": "Transfer-Customer Induced"
+      "transactionType": "Transfer-Customer Induced",
+      "solId": "100",
+      "denominationValue": "",
+      "denominationQuantity": ""
     },
     {
       "instance": 4,
@@ -42,7 +89,67 @@
       "sharedKey": "demandDraftCancellationId",
       "menuOption": "HDDC",
       "function": "Post",
-      "enabled": "Y"
+      "enabled": "Y",
+      "solId": "100",
+      "denominationValue": "",
+      "denominationQuantity": ""
+    },
+    {
+      "instance": 6,
+      "flowName": "demanddraft",
+      "name": "HDDMI - demand draft issuance (Cash)",
+      "sharedKey": "demandDraftId",
+      "menuOption": "HDDMI",
+      "function": "Add",
+      "enabled": "Y",
+      "demandDraftCurrency": "BMD",
+      "demandDraftAccount": "100BMD2003000",
+      "transactionType": "Cash",
+      "purchaserAccountType": "SB",
+      "purchaserAccount": "7500001517",
+      "amount": "1000",
+      "payee": "ABC enterprises",
+      "issueDate": "",
+      "valueDate": "",
+      "demandDraftSrNo": "",
+      "demandDraftNo": "",
+      "demandDraftAmtInHc": "",
+      "drawnOnBank": "CAGP8M",
+      "drawnOnBranch": "HMXXX",
+      "printSolId": "100",
+      "adviceMode": "",
+      "recordDelete": "No",
+      "adviceGenerationPreferential": "Immediate",
+      "remarks1": "TESTING",
+      "remarks2": "TESTING",
+      "beneficiaryAddress": {
+        "mailTo": "B - Beneficiary",
+        "addressLine1": "BERMUDS",
+        "addressLine2": "BERMUDS",
+        "addressLine3": "BERMUDA",
+        "city": "BM001",
+        "state": "999",
+        "country": "BM",
+        "postalCode": "SB 44",
+        "phoneNo": "04424242442",
+        "telexNo": "",
+        "faxNo": "",
+        "emailId": "test@gmail.com",
+        "modeOfDelivery": "N - No Dispatch",
+        "paymentDetails": "TEST",
+        "adviceDetails": "TEST"
+      },
+      "feeDetails": {
+        "commissionAccountId": "7500001517",
+        "ccy": "BMD",
+        "chequeDetails": "",
+        "chequeDetails2": "",
+        "chequeDate": "",
+        "transactionReportCode": ""
+      },
+      "solId": "100",
+      "denominationValue": "100|20",
+      "denominationQuantity": "10|4"
     }
   ]
 }

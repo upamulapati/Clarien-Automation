@@ -2,6 +2,77 @@ import { Page, Locator, Frame } from '@playwright/test';
 import { captureEvidence } from '../../helpers/evidence';
 
 /**
+ * Field metadata for the Excel-driven demand draft fields, mirroring the
+ * TopUpDepositPage UiField convention. Keys match the camelCase columns on
+ * the demanddraft worksheet (and the JSON field inventory in
+ * data/demand-draft-fields.json).
+ */
+interface UiField {
+  key: string;
+  label: string;
+  type:
+    | 'text'
+    | 'number'
+    | 'currency'
+    | 'date'
+    | 'dropdown'
+    | 'radio'
+    | 'checkbox'
+    | 'textarea'
+    | 'lookup'
+    | 'readonly'
+    | 'link';
+  inputIndex?: number;
+  skipIfFilled?: boolean;
+}
+
+// Fields on the HDDMI issuance screen (lower block). Readonly/link entries are
+// part of the field inventory and are never filled.
+const DD_DETAIL_FIELDS: UiField[] = [
+  { key: 'demandDraftSrNo', label: 'Demand Draft Sr. No.', type: 'readonly' },
+  { key: 'demandDraftNo', label: 'Demand Draft No.', type: 'readonly' },
+  { key: 'demandDraftAmtInHc', label: 'Demand Draft Amt. in HC', type: 'readonly' },
+  { key: 'drawnOnBank', label: 'Drawn On', type: 'lookup', inputIndex: 0, skipIfFilled: true },
+  { key: 'drawnOnBranch', label: 'Drawn On', type: 'lookup', inputIndex: 1, skipIfFilled: true },
+  { key: 'printSolId', label: 'Print Sol ID', type: 'lookup' },
+  { key: 'adviceMode', label: 'Advice Mode', type: 'lookup' },
+  { key: 'recordDelete', label: 'Del.', type: 'checkbox' },
+  { key: 'adviceGenerationPreferential', label: 'Advice Generation Preferential', type: 'radio' },
+  { key: 'remarks1', label: 'Remarks 1', type: 'text' },
+  { key: 'remarks2', label: 'Remarks 2', type: 'text' },
+];
+
+// 'Enter Beneficiary Address Details' popup -> beneficiaryAddress worksheet section.
+const BENEFICIARY_ADDRESS_FIELDS: UiField[] = [
+  { key: 'mailTo', label: 'Mail To', type: 'dropdown' },
+  { key: 'addressLine1', label: 'Address Line 1', type: 'text' },
+  { key: 'addressLine2', label: 'Address Line 2', type: 'text' },
+  { key: 'addressLine3', label: 'Address Line 3', type: 'text' },
+  { key: 'city', label: 'City', type: 'text' },
+  { key: 'state', label: 'State', type: 'text' },
+  { key: 'country', label: 'Country', type: 'text' },
+  { key: 'postalCode', label: 'Postal Code', type: 'text' },
+  { key: 'phoneNo', label: 'Phone No.', type: 'text' },
+  { key: 'telexNo', label: 'Telex No.', type: 'text' },
+  { key: 'faxNo', label: 'Fax No.', type: 'text' },
+  { key: 'emailId', label: 'Email ID', type: 'text' },
+  { key: 'modeOfDelivery', label: 'Mode of Delivery', type: 'dropdown' },
+  { key: 'paymentDetails', label: 'Payment Details', type: 'textarea' },
+  { key: 'adviceDetails', label: 'Advice Details', type: 'textarea' },
+];
+
+// 'Fee Details' popup -> feeDetails worksheet section. Transaction Type is not
+// listed: it is the same field as the top-level transactionType column.
+const FEE_DETAIL_FIELDS: UiField[] = [
+  { key: 'commissionAccountId', label: 'Commission A/c. ID', type: 'text' },
+  { key: 'ccy', label: 'CCY', type: 'text' },
+  { key: 'chequeDetails', label: 'Cheque Details', type: 'text', inputIndex: 0 },
+  { key: 'chequeDetails2', label: 'Cheque Details', type: 'text', inputIndex: 1 },
+  { key: 'chequeDate', label: 'Cheque Date', type: 'date' },
+  { key: 'transactionReportCode', label: 'Transaction Report Code', type: 'text' },
+];
+
+/**
  * Page object for the Finacle HDDMI (Demand Draft) screens.
  *
  * The methods are label-based so they survive small Finacle HTML id changes.
@@ -553,6 +624,487 @@ export class DemandDraftPage {
     await this.fillByLabel('Payee', name);
   }
 
+  // ============ Excel-Driven Sections ============
+
+  /**
+   * Reads the current value of the input next to a field label inside a scope
+   * (FINW frame or a popup page/frame). Returns '' when not found.
+   */
+  private async getFieldValueInScope(scope: Page | Frame, label: string, nth = 0): Promise<string> {
+    try {
+      return await scope.evaluate(({ label, nth }) => {
+        const norm = (s: string) => (s || '').toLowerCase().replace(/[\s\-/.]+/g, '');
+        const want = norm(label);
+        const cells = Array.from(document.querySelectorAll('td, th, label, span'));
+        const matches: HTMLInputElement[] = [];
+        for (const td of cells) {
+          const t = norm((td as HTMLElement).innerText || '');
+          if (t !== want && !t.startsWith(want)) continue;
+          const row = td.closest('tr');
+          const containers = [td.nextElementSibling, row].filter(Boolean) as Element[];
+          for (const c of containers) {
+            matches.push(
+              ...(Array.from(
+                c.querySelectorAll(
+                  'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="button"]):not([type="submit"]), textarea'
+                )
+              ) as HTMLInputElement[])
+            );
+          }
+        }
+        const el = matches[nth];
+        return el ? el.value || '' : '';
+      }, { label, nth });
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Fills the control next to a field label inside a scope. Works for text
+   * inputs, textareas, selects and checkboxes. Logs instead of throwing.
+   */
+  private async fillByLabelInScope(
+    scope: Page | Frame,
+    label: string,
+    value: string,
+    kind: 'input' | 'select' | 'textarea' | 'checkbox' = 'input',
+    nth = 0,
+    anchorLabel = ''
+  ): Promise<void> {
+    try {
+      const result = await scope.evaluate(({ label, value, kind, nth, anchorLabel }) => {
+        const norm = (s: string) => (s || '').toLowerCase().replace(/[\s\-/.]+/g, '');
+        const want = norm(label);
+        const cells = Array.from(document.querySelectorAll('td, th, label, span'));
+        // When an anchor section header is given, only label cells positioned
+        // after it in the DOM are considered (e.g. 'Fee Details' vs the
+        // identically named 'Purchase Details' fields earlier on the screen).
+        const anchors = anchorLabel
+          ? cells.filter((td) => {
+              const t = norm((td as HTMLElement).innerText || '');
+              return t === norm(anchorLabel) || t.startsWith(norm(anchorLabel));
+            })
+          : [];
+        const afterAnchor = (el: Element) =>
+          anchors.length === 0 ||
+          anchors.some((a) => (a.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+        const matches: Element[] = [];
+        const sel =
+          kind === 'select'
+            ? 'select:not([disabled])'
+            : kind === 'textarea'
+            ? 'textarea:not([disabled])'
+            : kind === 'checkbox'
+            ? 'input[type="checkbox"]:not([disabled])'
+            : 'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="button"]):not([type="submit"]):not([disabled]), textarea:not([disabled])';
+        for (const td of cells) {
+          const t = norm((td as HTMLElement).innerText || '');
+          if (t !== want && !t.startsWith(want)) continue;
+          if (!afterAnchor(td)) continue;
+          const row = td.closest('tr');
+          const containers = [td.nextElementSibling, row].filter(Boolean) as Element[];
+          for (const c of containers) {
+            matches.push(...Array.from(c.querySelectorAll(sel)));
+          }
+        }
+        const el = matches[nth] as any;
+        if (!el) return 'not-found';
+        if (el.readOnly) return 'readonly';
+        if (kind === 'select') {
+          const v = norm(value);
+          const opt = Array.from(el.options || []).find(
+            (o: any) => norm(o.textContent).includes(v) || norm(o.value).includes(v)
+          ) as any;
+          if (!opt) {
+            return 'no-option:' + Array.from(el.options || []).map((o: any) => o.textContent).join('|');
+          }
+          el.value = opt.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return `selected:${opt.textContent}`;
+        }
+        if (kind === 'checkbox') {
+          const wantChecked = /^(y|yes|true|1|checked)$/i.test(value);
+          el.checked = wantChecked;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return `checked:${wantChecked}`;
+        }
+        el.value = '';
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return 'filled';
+      }, { label, value, kind, nth, anchorLabel });
+      console.log(`fill '${label}' (${kind}) -> ${result}`);
+    } catch (e) {
+      console.log(`Could not fill '${label}' in scope: ${e}`);
+    }
+  }
+
+  /**
+   * Clicks the radio option whose adjacent text matches `value`, preferring
+   * radios in the same row as the group label.
+   */
+  private async selectRadioInScope(scope: Page | Frame, groupLabel: string, value: string, anchorLabel = ''): Promise<void> {
+    try {
+      const result = await scope.evaluate(({ groupLabel, value, anchorLabel }) => {
+        const norm = (s: string) => (s || '').toLowerCase().replace(/[\s\-/.]+/g, '');
+        const want = norm(value);
+        const allCells = Array.from(document.querySelectorAll('td, th, label, span'));
+        const anchors = anchorLabel
+          ? allCells.filter((td) => {
+              const t = norm((td as HTMLElement).innerText || '');
+              return t === norm(anchorLabel) || t.startsWith(norm(anchorLabel));
+            })
+          : [];
+        const afterAnchor = (el: Element) =>
+          anchors.length === 0 ||
+          anchors.some((a) => (a.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+        const radios = Array.from(document.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        const matching = radios.filter((r) => {
+          const cell = r.closest('td, th') as Element | null;
+          const sib =
+            ((r.nextSibling && r.nextSibling.textContent) || '') +
+            ' ' +
+            ((r.previousSibling && r.previousSibling.textContent) || '');
+          const parent = r.parentElement as HTMLElement | null;
+          const parentHasOtherRadios = parent ? parent.querySelectorAll('input[type="radio"]').length > 1 : false;
+          const cellTxt = cell ? ((cell.nextElementSibling && (cell.nextElementSibling as HTMLElement).innerText) || '') : '';
+          const txt = norm(sib + ' ' + cellTxt + ' ' + (parentHasOtherRadios ? '' : parent ? parent.innerText : ''));
+          return txt.includes(want);
+        });
+        let target: HTMLInputElement | undefined;
+        const labelCell = Array.from(document.querySelectorAll('td, th, label')).find(
+          (td) =>
+            norm((td as HTMLElement).innerText || '').includes(norm(groupLabel)) &&
+            !td.querySelector('input, select, textarea') &&
+            afterAnchor(td)
+        );
+        if (labelCell) {
+          const row = labelCell.closest('tr');
+          if (row) target = matching.find((r) => row.contains(r));
+        }
+        if (!target) target = matching.find((r) => afterAnchor(r));
+        if (!target) target = matching[0];
+        if (!target) return 'no-match';
+        target.click();
+        return 'clicked';
+      }, { groupLabel, value, anchorLabel });
+      console.log(`radio '${groupLabel}' -> ${result}`);
+    } catch (e) {
+      console.log(`Could not select radio '${groupLabel}': ${e}`);
+    }
+  }
+
+  /** Clicks a link/button inside the FINW frame whose text matches the regex. */
+  private async clickSubScreenLink(textRx: RegExp) {
+    const finw = this.getFinwFrame();
+    const clicked = await finw.evaluate((src) => {
+      const rx = new RegExp(src, 'i');
+      const textOf = (el: Element) => (((el as any).value || (el as HTMLElement).innerText || '') as string).trim();
+      // Prefer real anchors/buttons — clicking a wrapping td/span does nothing.
+      for (const el of Array.from(document.querySelectorAll('a, input[type="button"], input[type="submit"], button'))) {
+        if (rx.test(textOf(el))) {
+          (el as HTMLElement).click();
+          return 'link';
+        }
+      }
+      for (const el of Array.from(document.querySelectorAll('span, td'))) {
+        if (rx.test(textOf(el))) {
+          const nested = el.querySelector('a, input[type="button"], input[type="submit"], button');
+          if (nested) {
+            (nested as HTMLElement).click();
+            return 'nested';
+          }
+          (el as HTMLElement).click();
+          return 'cell';
+        }
+      }
+      return 'not-found';
+    }, textRx.source);
+    console.log(`Sub-screen link ${textRx} click -> ${clicked}`);
+    await this.page.waitForTimeout(1000);
+  }
+
+  /**
+   * Opens a sub-screen (link or button). Returns the scope to fill in plus
+   * whether the sub-screen actually opened: the popup's input-bearing frame
+   * when a new window opens, or the frame hosting the sub-screen title when
+   * it renders in-page. When nothing opens, returns the FINW frame with
+   * opened=false so callers can skip fills instead of writing into the main
+   * form or clicking its buttons.
+   */
+  private async openSubScreen(
+    open: () => Promise<void>,
+    titleRx: RegExp
+  ): Promise<{ scope: Page | Frame; opened: boolean }> {
+    const popupPromise = this.page.waitForEvent('popup', { timeout: 8000 }).catch(() => null);
+    await open();
+    const popup = await popupPromise;
+    if (popup) {
+      await popup.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+      await popup.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+      for (const f of popup.frames()) {
+        const n = await f.evaluate(() => document.querySelectorAll('input,select,textarea').length).catch(() => 0);
+        if (n > 0) return { scope: f, opened: true };
+      }
+      return { scope: popup, opened: true };
+    }
+    await this.page.waitForTimeout(1500);
+    for (const f of this.page.frames()) {
+      const found = await f
+        .evaluate((src: string) => {
+          const rx = new RegExp(src, 'i');
+          const hasTitle = Array.from(document.querySelectorAll('td, th, span, h1, h2, h3, h4, h5, h6')).some((e) =>
+            rx.test(((e as HTMLElement).innerText || '').trim())
+          );
+          return hasTitle && document.querySelectorAll('input,select,textarea').length > 0;
+        }, titleRx.source)
+        .catch(() => false);
+      if (found) return { scope: f, opened: true };
+    }
+    return { scope: this.getFinwFrame(), opened: false };
+  }
+
+  /** Clicks OK/Accept/Submit inside a sub-screen scope to confirm it. */
+  private async clickOkInScope(scope: Page | Frame) {
+    await scope.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('input[type="button"], input[type="submit"], button, a'));
+      const ok = btns.find((b) => /^\s*(ok|accept|submit|close|go)\s*$/i.test(((b as any).value || (b as HTMLElement).innerText || '').trim()));
+      if (ok) (ok as HTMLElement).click();
+    });
+    await this.page.waitForTimeout(1500);
+    console.log('Clicked OK/Accept on sub-screen');
+  }
+
+  /**
+   * Fills the remaining issuance fields (Drawn On, Print Sol ID, Advice Mode,
+   * Del. checkbox, Advice Generation Preferential, Remarks) from worksheet data.
+   */
+  async fillIssuanceDetails(data: any = {}) {
+    const finw = this.getFinwFrame();
+    await captureEvidence(this.page, 'Demand draft issuance details - before');
+    for (const field of DD_DETAIL_FIELDS) {
+      const value = String(data?.[field.key] ?? '').trim();
+      if (!value) continue;
+      if (field.skipIfFilled) {
+        const current = await this.getFieldValueInScope(finw, field.label, field.inputIndex ?? 0);
+        if (current) {
+          console.log(`Skipping '${field.label}'[${field.inputIndex ?? 0}] — already '${current}'`);
+          continue;
+        }
+      }
+      switch (field.type) {
+        case 'dropdown':
+          await this.fillByLabelInScope(finw, field.label, value, 'select', field.inputIndex ?? 0);
+          break;
+        case 'radio':
+          await this.selectRadioInScope(finw, field.label, value);
+          break;
+        case 'checkbox':
+          await this.fillByLabelInScope(finw, field.label, value, 'checkbox', field.inputIndex ?? 0);
+          break;
+        case 'readonly':
+        case 'link':
+          break;
+        default:
+          await this.fillByLabelInScope(
+            finw,
+            field.label,
+            value,
+            field.type === 'textarea' ? 'textarea' : 'input',
+            field.inputIndex ?? 0
+          );
+      }
+    }
+    await captureEvidence(this.page, 'Demand draft issuance details filled', {});
+  }
+
+  /**
+   * Opens 'Enter Beneficiary Address Details', fills the Address Details
+   * sub-screen from the beneficiaryAddress worksheet section, then confirms.
+   */
+  async fillBeneficiaryAddressDetails(sectionData: any = {}) {
+    const hasData = BENEFICIARY_ADDRESS_FIELDS.some((f) => String(sectionData?.[f.key] ?? '').trim() !== '');
+    if (!hasData) {
+      console.log('No beneficiaryAddress data provided — skipping Address Details sub-screen');
+      return;
+    }
+    const { scope, opened } = await this.openSubScreen(async () => {
+      const finw = this.getFinwFrame();
+      // <a id="addressDetails" href="Javascript:showAddressDetails()">Enter Beneficiary Address Details</a>
+      const link = finw.locator('#addressDetails').first();
+      if ((await link.count().catch(() => 0)) > 0) {
+        await link.click().catch(() => {});
+      } else {
+        await this.clickSubScreenLink(/beneficiary address details/i);
+      }
+    }, /^address\s*details$/i);
+    if (!opened) {
+      console.log('Beneficiary address sub-screen did not open — skipping its fields');
+      return;
+    }
+    // Screenshot the sub-screen itself when it opened as a separate window.
+    const evidenceTarget = typeof (scope as Page).screenshot === 'function' ? (scope as Page) : this.page;
+    await captureEvidence(evidenceTarget, 'Beneficiary address details - before');
+    for (const field of BENEFICIARY_ADDRESS_FIELDS) {
+      const value = String(sectionData?.[field.key] ?? '').trim();
+      if (!value) continue;
+      const kind = field.type === 'dropdown' ? 'select' : field.type === 'textarea' ? 'textarea' : 'input';
+      await this.fillByLabelInScope(scope, field.label, value, kind, field.inputIndex ?? 0);
+    }
+    await captureEvidence(evidenceTarget, 'Beneficiary address details filled', {});
+    await this.clickOkInScope(scope);
+  }
+
+  /**
+   * Opens 'Fee Details', sets the Transaction Type radio and fills the
+   * feeDetails worksheet section, then confirms.
+   */
+  /**
+   * Fills the inline 'Fee Details' section of the HDDMI screen from the
+   * feeDetails worksheet section. Fee Details renders on the main screen (not
+   * a popup) and repeats field names from 'Purchase Details', so fills are
+   * anchored to elements after the 'Fee Details' header.
+   */
+  async fillFeeDetails(sectionData: any = {}, transactionType = '') {
+    const hasData =
+      FEE_DETAIL_FIELDS.some((f) => String(sectionData?.[f.key] ?? '').trim() !== '') || !!transactionType;
+    if (!hasData) {
+      console.log('No feeDetails data provided — skipping Fee Details section');
+      return;
+    }
+    const finw = this.getFinwFrame();
+    await captureEvidence(this.page, 'Fee details - before');
+    const anchor = 'Fee Details';
+    if (transactionType) {
+      await this.selectRadioInScope(finw, 'Transaction Type', transactionType, anchor);
+    }
+    for (const field of FEE_DETAIL_FIELDS) {
+      const value = String(sectionData?.[field.key] ?? '').trim();
+      if (!value) continue;
+      await this.fillByLabelInScope(finw, field.label, value, 'input', field.inputIndex ?? 0, anchor);
+    }
+    await captureEvidence(this.page, 'Fee details filled', {});
+  }
+
+  /**
+   * Opens 'Denomination Details' on the HDDMI screen (required for Cash
+   * transaction type before Submit), fills 'No. of Notes/Coins' per
+   * denomination row from worksheet entries, then confirms with OK.
+   * Returns the totals read from the Capture Denominations screen.
+   */
+  async fillDenominationDetails(entries: { value: string; quantity: string }[] = []) {
+    if (!entries.length) {
+      console.log('No denomination entries provided — skipping Denomination Details');
+      return null;
+    }
+    const { scope, opened } = await this.openSubScreen(
+      async () => { await this.clickSubScreenLink(/denomination\s*details/i); },
+      /capture\s*denominations?|denomination/i
+    );
+    if (!opened) {
+      console.log('Denomination Details sub-screen did not open — skipping');
+      return null;
+    }
+    const evidenceTarget = typeof (scope as Page).screenshot === 'function' ? (scope as Page) : this.page;
+    await captureEvidence(evidenceTarget, 'Capture Denominations - before');
+
+    for (const entry of entries) {
+      const result = await scope.evaluate((args: any) => {
+        const { targetDenomination, targetQuantity } = args;
+        const norm = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+        const getNum = (s: string): number | null => {
+          const m = String(s).replace(/,/g, '').match(/(\d+\.?\d*|\.\d+)/);
+          return m ? parseFloat(m[1]) : null;
+        };
+        const getCellText = (cell: HTMLElement): string => {
+          const input = cell.querySelector('input, select') as HTMLInputElement | HTMLSelectElement | null;
+          if (input && (input.value || '') !== '') return input.value;
+          return cell.innerText || '';
+        };
+        const isQtyHeader = (text: string): boolean => {
+          const n = norm(text);
+          if (n.includes('returned') || n.includes('strap') || n.includes('bundle') || n.includes('value')) return false;
+          return n.includes('notes') || n.includes('coins') || n.includes('qty') || n.includes('quantity') || n.includes('noof');
+        };
+
+        const tables = Array.from(document.querySelectorAll('table')) as HTMLTableElement[];
+        let targetTable: HTMLTableElement | null = null;
+        let headerRow: HTMLTableRowElement | null = null;
+        let denomIdx = -1;
+        let qtyIdx = -1;
+        for (const table of tables) {
+          const rows = Array.from(table.querySelectorAll(':scope > tr, :scope > thead > tr, :scope > tbody > tr')) as HTMLTableRowElement[];
+          for (const row of rows) {
+            const cells = Array.from(row.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH') as HTMLElement[];
+            if (!cells.length) continue;
+            const headers = cells.map((c) => c.innerText || '');
+            const dIdx = headers.findIndex((h) => norm(h).includes('denomination'));
+            if (dIdx === -1) continue;
+            const qIdx = headers.findIndex((h, i) => i !== dIdx && isQtyHeader(h));
+            if (qIdx !== -1) { targetTable = table; headerRow = row; denomIdx = dIdx; qtyIdx = qIdx; break; }
+          }
+          if (targetTable) break;
+        }
+        if (!targetTable || !headerRow) return { filled: false, reason: 'denomination table not found' };
+
+        const targetNum = parseFloat(targetDenomination);
+        const rows = Array.from(targetTable.querySelectorAll(':scope > tr, :scope > thead > tr, :scope > tbody > tr')) as HTMLTableRowElement[];
+        for (const row of rows) {
+          if (row === headerRow) continue;
+          const cells = Array.from(row.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH') as HTMLElement[];
+          if (cells.length <= denomIdx || cells.length <= qtyIdx) continue;
+          const cellNum = getNum(getCellText(cells[denomIdx]));
+          if (cellNum === null || Math.abs(cellNum - targetNum) >= 1e-6) continue;
+          const qtyInput = Array.from(cells[qtyIdx].querySelectorAll('input:not([disabled])'))
+            .find((el: any) => el.offsetParent !== null && el.type !== 'hidden') as HTMLInputElement | undefined;
+          if (!qtyInput) return { filled: false, reason: 'quantity input not found', denomination: targetDenomination };
+          qtyInput.focus();
+          qtyInput.value = '';
+          qtyInput.dispatchEvent(new Event('focus', { bubbles: true }));
+          qtyInput.value = String(targetQuantity);
+          qtyInput.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          qtyInput.dispatchEvent(new Event('change', { bubbles: true }));
+          qtyInput.blur();
+          qtyInput.dispatchEvent(new Event('blur', { bubbles: true }));
+          return { filled: true, denomination: getCellText(cells[denomIdx]).trim(), quantity: String(targetQuantity) };
+        }
+        return { filled: false, reason: `denomination row ${targetDenomination} not found` };
+      }, { targetDenomination: entry.value, targetQuantity: entry.quantity });
+      console.log(`Denomination ${entry.value} x ${entry.quantity} -> ${JSON.stringify(result)}`);
+      if (!result.filled) throw new Error(`Could not fill denomination ${entry.value}: ${result.reason}`);
+    }
+
+    const totals = await scope.evaluate(() => {
+      const grab = (label: string): string => {
+        // Match a single label cell exactly so we don't pick up a button like 'Add'.
+        const rx = new RegExp('^\\s*' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:?\\.?\\s*$', 'i');
+        for (const td of Array.from(document.querySelectorAll('td, th'))) {
+          const el = td as HTMLElement;
+          if (!rx.test((el.innerText || '').trim())) continue;
+          const row = el.closest('tr');
+          const inp = row?.querySelector(
+            'input:not([type="button"]):not([type="submit"]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
+          ) as HTMLInputElement | null;
+          if (inp && inp.value) return inp.value.trim();
+          const m = (row?.innerText || '').replace(/,/g, '').match(/\d+\.?\d*/g);
+          if (m) return m[m.length - 1];
+        }
+        return '';
+      };
+      return {
+        transactionAmt: grab('Transaction Amt'),
+        cashReceived: grab('Total Cash Received'),
+        netAmt: grab('Net Amt'),
+      };
+    });
+    console.log(`Denomination totals: ${JSON.stringify(totals)}`);
+    await captureEvidence(evidenceTarget, 'Capture Denominations - after', totals as any);
+    await this.clickOkInScope(scope);
+    return totals;
+  }
+
   // ============ Action Buttons ============
 
   private async acceptExceptionPopup(timeout = 10000): Promise<void> {
@@ -584,6 +1136,34 @@ export class DemandDraftPage {
     await this.clickButtonByValue('Fee details');
     await this.clickButtonByValue('Fee Details');
     await this.clickButtonById('feeDetails');
+  }
+
+  /**
+   * Opens the 'Fee details' sub-screen (popup window or in-page), captures it
+   * for evidence, then confirms with OK. Used on Post/Modify screens where Fee
+   * Details only needs review, not editing.
+   */
+  /**
+   * Clicks the 'Fee Details' button, captures the fee screen ('Fee for Demand
+   * Draft Issue' — popup window or in-page), then confirms it. The sub-screen
+   * confirms with 'Accept'; 'Ok' is attempted as a fallback for screens that
+   * use it.
+   */
+  async viewFeeDetails(stepName = 'Fee details') {
+    const popupPromise = this.page.waitForEvent('popup', { timeout: 8000 }).catch(() => null);
+    await this.clickFeeDetails();
+    const popup = await popupPromise;
+    if (popup) {
+      await popup.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+      await this.page.waitForTimeout(1500);
+      await captureEvidence(popup, `${stepName} - record loaded`);
+      await this.clickOkInScope(popup);
+      return;
+    }
+    await this.page.waitForTimeout(2000);
+    await captureEvidence(this.page, `${stepName} - record loaded`);
+    await this.clickAccept();
+    await this.clickOk();
   }
 
   async clickAccept() {

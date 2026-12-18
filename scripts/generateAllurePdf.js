@@ -29,68 +29,6 @@ function getLabel(result, name) {
   return label ? label.value : '';
 }
 
-const CIF_ID_PATTERNS = [
-  /CIF\s*(?:ID|Id|id)?\s*[:#\-–—]\s*(\d{7,})/i,
-  /(?:created|saved|submitted|extracted|generated)\s+(?:with|as)?\s*(?:CIF|customer|entity)?\s*(?:ID|Id|id)?\s*[:#]?\s*(\d{7,})/i,
-  /(?:CIF|Customer|Entity)\s+(?:ID|Id|number|no\.?)\s*[:#]\s*(\d{7,})/i,
-  /\bCIF\s+(?:id|number)?\s+is\s+(\d{7,})/i,
-  /(?:^|[\s:;,])(\d{10})(?=[\s\r\n]|$)/
-];
-
-function findCifIdInText(text) {
-  if (!text) return '';
-  const normalized = String(text)
-    .replace(/\u00A0/g, ' ')
-    .replace(/[\u2013\u2014]/g, '-');
-  for (const pattern of CIF_ID_PATTERNS) {
-    const match = normalized.match(pattern);
-    if (match) {
-      const candidate = match[1].trim();
-      if (/^\d{7,}$/.test(candidate)) return candidate;
-    }
-  }
-  return '';
-}
-
-function extractCifIdFromResult(result) {
-  const { data, logs } = collectAttachments(result);
-  for (const att of data) {
-    const content = getAttachmentContent(att);
-    if (!content) continue;
-    try {
-      const parsed = JSON.parse(content);
-      if (parsed && parsed.cifId && /\d{5,}/.test(String(parsed.cifId))) {
-        return String(parsed.cifId);
-      }
-      for (const key of Object.keys(parsed)) {
-        if (/cif/i.test(key) && /^\d{5,}$/.test(String(parsed[key]))) {
-          return String(parsed[key]);
-        }
-      }
-    } catch (_) {
-      const fromText = findCifIdInText(content);
-      if (fromText) return fromText;
-    }
-  }
-  for (const att of logs) {
-    const content = getAttachmentContent(att);
-    if (!content) continue;
-    const fromText = findCifIdInText(content);
-    if (fromText) return fromText;
-  }
-  const fromName = findCifIdInText((result.name || '') + ' ' + (result.statusDetails && result.statusDetails.message || ''));
-  if (fromName) return fromName;
-  return '';
-}
-
-function extractCifId(results) {
-  for (const result of results) {
-    const cifId = extractCifIdFromResult(result);
-    if (cifId) return cifId;
-  }
-  return '';
-}
-
 function getPackageFile(result) {
   const suiteLabel = getLabel(result, 'suite') || '';
   if (suiteLabel && suiteLabel.includes('\\')) {
@@ -290,18 +228,9 @@ function parseDataAttachment(att) {
   }
 }
 
-function renderDataPanel(data, discoveredCifId = '') {
+function renderDataPanel(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
-  const patched = { ...data };
-  for (const key of Object.keys(patched)) {
-    if (/^cif/i.test(key)) {
-      const val = patched[key] === undefined || patched[key] === null ? '' : String(patched[key]);
-      if (discoveredCifId && (!val || !/\d{5,}/.test(val))) {
-        patched[key] = discoveredCifId;
-      }
-    }
-  }
-  let entries = Object.entries(patched)
+  let entries = Object.entries(data)
     .filter(([k]) => k !== 'screenshot' && k !== 'timestamp' && !k.startsWith('field_'))
     .sort(([a], [b]) => a.localeCompare(b));
   if (!entries.length) return '';
@@ -317,9 +246,9 @@ function renderDataPanel(data, discoveredCifId = '') {
   </div>`;
 }
 
-function renderImageAttachment(att, data, status, index, b64, discoveredCifId = '') {
+function renderImageAttachment(att, data, status, index, b64) {
   const action = escapeHtml(getAttachmentStep(att.name));
-  const dataHtml = data ? renderDataPanel(data, discoveredCifId) : '';
+  const dataHtml = data ? renderDataPanel(data) : '';
   return `<div class="attachment screenshot status-${status}">
     <div class="screenshot-step">Step ${index}: ${action}</div>
     <img src="data:${att.type};base64,${b64}" alt="${action}" />
@@ -336,7 +265,6 @@ function renderTest(result, seenImageHashes = new Set()) {
   const status = result.status || 'unknown';
   const statusIcon = `<span class="status-icon status-${status}">${status.toUpperCase()}</span>`;
   const { images, data } = collectAttachments(result);
-  const discoveredCifId = extractCifIdFromResult(result);
 
   const dataByStep = new Map();
   for (const d of data) {
@@ -356,7 +284,7 @@ function renderTest(result, seenImageHashes = new Set()) {
     stepNumber++;
     const stepData = dataByStep.get(getAttachmentStep(img.name));
     const b64 = file.toString('base64');
-    imgHtml += renderImageAttachment(img, stepData, status, stepNumber, b64, discoveredCifId);
+    imgHtml += renderImageAttachment(img, stepData, status, stepNumber, b64);
   }
 
   return `
@@ -576,13 +504,13 @@ async function main() {
   return m ? `${m[3]}-${m[1]}-${m[2]} ${m[4]}` : s;
 })();
   let suiteName = fallbackMode ? fallbackData.suiteName : resolveSuiteName(results);
-  const cifId = fallbackMode ? '' : extractCifId(results);
   const outputName = onlyFilter
     ? onlyFilter.replace(/[^a-z0-9]+/gi, ' ').trim()
     : suiteName;
-  const cifSuffix = cifId ? `_CIF_${cifId}` : '';
-  const OUTPUT_HTML = path.join(OUTPUT_DIR, `${outputName}${cifSuffix}_report.html`);
-  const OUTPUT_PDF = path.join(OUTPUT_DIR, `${outputName}${cifSuffix}_report.pdf`);
+  // Report file names are module-scoped only — never derived from test data
+  // (CIF IDs or any other runtime values) so outputs stay stable across runs.
+  const OUTPUT_HTML = path.join(OUTPUT_DIR, `${outputName}_report.html`);
+  const OUTPUT_PDF = path.join(OUTPUT_DIR, `${outputName}_report.pdf`);
 
   // Avoid regenerating the PDF if inputs have not changed since the last run.
   let newestInput = 0;

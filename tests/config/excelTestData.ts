@@ -247,6 +247,19 @@ function loadRetailLoansFromExcel(): any[] | null {
   }
 }
 
+function loadDemandDraftFromExcel(): any[] | null {
+  try {
+    const wb = getTestDataWorkbook();
+    if (!wb) return null;
+    const ws = wb.Sheets['demanddraft'];
+    if (!ws) return null;
+    const rows = xlsx.utils.sheet_to_json(ws, { defval: '' }) as any[];
+    return rows.filter((r) => r.enabled == null || String(r.enabled).toUpperCase() !== 'N');
+  } catch {
+    return null;
+  }
+}
+
 function loadSection(
   envVar: string | undefined,
   fallback: any,
@@ -630,6 +643,27 @@ function normalizeTopUpDepositData(data: any): any {
   return data;
 }
 
+// Rebuild nested sub-screen sections from "Section Field" style flat columns
+// on the demanddraft worksheet (same convention as the topup_deposits sheet).
+function normalizeDemandDraftData(data: any): any {
+  if (!data || typeof data !== 'object') return data;
+
+  const sections = ['beneficiaryAddress', 'feeDetails'];
+  for (const section of sections) {
+    let sectionData: any = data[section] && typeof data[section] === 'object' ? { ...data[section] } : {};
+    for (const [key, value] of Object.entries(data)) {
+      const subKey = parseSectionKey(key, section);
+      if (subKey && !(subKey in sectionData) && value !== '' && value !== null && value !== undefined) {
+        sectionData[subKey] = value;
+      }
+    }
+    if (Object.keys(sectionData).length > 0) {
+      data[section] = sectionData;
+    }
+  }
+  return data;
+}
+
 // Term deposit data.
 const termDepositExcel = loadTermDepositsFromExcel();
 const termDepositRows = loadSection(process.env.TERM_DEPOSIT_STEP_DATA, termDepositExcel ?? DEFAULT_TERM_DEPOSIT_DATA, 'termDepositTestData', {
@@ -716,13 +750,22 @@ export const TOP_UP_DEPOSIT_TEST_DATA = { topUpDepositTestData: topUpDepositRows
 export const TOP_UP_DEPOSIT_DATA = topUpDepositRows[0]?.data ?? {};
 export const TOP_UP_DEPOSIT_INSTANCES = topUpDepositRows.map((r: any) => r.data ?? {});
 
-// Demand draft data.
-const demandDraftRows = loadSection(process.env.DD_STEP_DATA, DEFAULT_DEMAND_DRAFT_DATA, 'demandDraftTestData', {
+// Demand draft data — the demanddraft worksheet is the primary source.
+const demandDraftExcel = loadDemandDraftFromExcel();
+
+const demandDraftRows = loadSection(process.env.DD_STEP_DATA, demandDraftExcel ?? DEFAULT_DEMAND_DRAFT_DATA, 'demandDraftTestData', {
   flowName: 'demanddraft',
   menuOption: 'HDDMI',
   function: 'Add',
   enabled: 'Y',
 });
+
+for (const row of demandDraftRows) {
+  if (row?.data) {
+    row.data = normalizeDemandDraftData(row.data);
+  }
+}
+
 export const DEMAND_DRAFT_TEST_DATA = { demandDraftTestData: demandDraftRows };
 export const DD_DATA = demandDraftRows[0]?.data ?? {};
 

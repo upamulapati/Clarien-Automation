@@ -845,6 +845,9 @@ function main() {
   }
 
   const run = createInitialRun(suiteName);
+  // Record the executed steps so the run manifest and PDF report can map
+  // every spec in this flow to its Allure result file.
+  run.steps = steps;
   initExecutionResults(run);
 
   let flowState = getFlowState(suiteName, readOrchestratorState());
