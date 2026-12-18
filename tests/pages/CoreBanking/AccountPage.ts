@@ -609,11 +609,29 @@ export class AccountPage {
               return t.startsWith(verifyLower) && r.width > 0 && r.height > 0;
             });
           };
+          const isTopNavigation = (el: Element, text: string) => {
+            const href = (el.getAttribute('href') || '').toLowerCase();
+            const onclick = (el.getAttribute('onclick') || '').toLowerCase();
+            return href.includes('showbgmenu') || onclick.includes('showbgmenu') ||
+              href.includes('exitbgmenu') || onclick.includes('exitbgmenu') ||
+              href.includes('fnbacktolandingpage') || onclick.includes('fnbacktolandingpage') ||
+              href.includes('showcrncyconverter') || onclick.includes('showcrncyconverter') ||
+              href.includes('fnmenuhdr') || onclick.includes('fnmenuhdr') ||
+              href.includes('feedback') || onclick.includes('feedback') ||
+              href.includes('showchangecreds') || onclick.includes('showchangecreds') ||
+              href.includes('changetimezone') || onclick.includes('changetimezone') ||
+              href.includes('logout') || onclick.includes('logout') ||
+              text.includes('exit background') || text.includes('background menu') ||
+              text === 'home' || text === 'menu';
+          };
           for (const tag of tagList) {
             const elements = Array.from(document.querySelectorAll(tag));
             const el = elements.find(e => {
               const t = ((e.textContent || '') || e.getAttribute('value') || e.getAttribute('title') || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
-              return t === labelLower || t.includes(labelLower);
+              const rect = (e as HTMLElement).getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0 &&
+                !isTopNavigation(e, t) &&
+                (t === labelLower || t.includes(labelLower));
             });
             if (el) {
               dispatchClick(el);
@@ -1176,38 +1194,34 @@ export class AccountPage {
             break;
           }
         }
-        // Fallback: select the first visible table row link in any frame.
-        if (!selected) {
-          for (const frame of frames) {
-            const firstLink = frame.locator('table td a').first();
-            if (await firstLink.count() > 0 && await firstLink.isVisible().catch(() => false)) {
-              await firstLink.click({ timeout: 10000 });
-              console.log('Clicked first collateral code link in popup as fallback');
-              break;
-            }
+        if (selected) {
+          // Finacle closes lookup windows immediately after writing the selected
+          // code back. Do not wait on the popup after the click: that raises a
+          // misleading "Target page has been closed" error.
+          if (!popup.isClosed()) {
+            await popup.waitForEvent('close', { timeout: 3000 }).catch(() => {});
           }
+          if (!popup.isClosed()) await popup.close().catch(() => {});
+          await this.page.waitForTimeout(2000);
+          console.log(`Selected collateral code via lookup: ${code}`);
+          return;
         }
-        await popup.waitForTimeout(1500);
-        // Close the popup if it is still open and the value was not selected from it.
-        if (!popup.isClosed()) {
-          await popup.close().catch(() => {});
-        }
-        await this.page.waitForTimeout(2000);
-        console.log(`Selected collateral code via lookup: ${code}`);
-        return;
+        if (!popup.isClosed()) await popup.close().catch(() => {});
+        console.log(`Exact collateral code '${code}' was not found in lookup; using direct fill`);
       } catch (e) {
         console.log(`Collateral code lookup failed, falling back to direct fill: ${e}`);
       }
     }
     // Fallback: try to fill the collateral code input directly.
-    const ok = await this.fillByLabel('Collateral Code', code);
+    let ok = await this.fillByLabel('Collateral Code', code);
     if (!ok) {
-      await this.setTextByCandidates(
+      ok = await this.setTextByCandidates(
         ['coltrlCode', 'collateralCode', 'collCode', 'colltrlCode', 'collateralIdCode', 'colCode'],
         code,
         'Collateral code'
       );
     }
+    if (!ok) throw new Error(`Could not set exact collateral code '${code}'`);
   }
 
   // Sets the collateral code on the HCLM General tab (e.g. CBLT1BMD).
@@ -1270,14 +1284,15 @@ export class AccountPage {
   async setCeilingLimitPerLinkage(value: string) {
     // The amount field is id="ceilingLmt"; the currency field is id="ceilingLmtCrncy".
     // Target the amount directly so the value ends up in the right input.
-    const ok = await this.setTextByCandidates(
+    let ok = await this.setTextByCandidates(
       ['ceilingLmt', 'clgen.ceilingLmt', 'ceilLimitPerLinkage', 'ceilingLimit', 'ceilingLimitPerLinkage', 'ceilLimitAmt', 'ceilLimit'],
       value,
       'Ceiling limit per linkage'
     );
     if (!ok) {
-      await this.fillByLabel('Ceiling Limit', value);
+      ok = await this.fillByLabel('Ceiling Limit', value);
     }
+    if (!ok) throw new Error(`Could not set Ceiling Limit per Linkage to '${value}'`);
   }
 
   // Sets the Collateral ID on the HCLM/HSCLM criteria screen.
@@ -2409,7 +2424,7 @@ export class AccountPage {
           const inputs = Array.from(row.querySelectorAll('input[type="text"], input:not([type]), textarea'))
             .filter(el => {
               const r = (el as HTMLElement).getBoundingClientRect();
-              return r.left > labelRect.right;
+              return r.left > labelRect.right && !isCurrencyField(el);
             }) as HTMLInputElement[];
           if (inputs.length > inputOffset) {
             const input = inputs[inputOffset];
@@ -2501,23 +2516,30 @@ export class AccountPage {
         this.page.waitForEvent('popup', { timeout: 10000 }),
         this.page.context().waitForEvent('page', { timeout: 10000 }),
       ]).catch(() => null);
-      await finwFrame.evaluate(({ label }) => {
-        const cells = Array.from(document.querySelectorAll('td, th'));
-        const labelCell = cells.find(el => {
-          const t = (el.textContent?.trim() || '').replace(/\s+/g, ' ');
-          return t.length > 0 && t.toLowerCase().startsWith(label.toLowerCase());
-        });
-        if (!labelCell) return;
-        const row = labelCell.closest('tr');
-        if (!row) return;
-        const allIcons =
-          row.querySelectorAll('a[onclick*="openWindow"], a[onclick*="lookup"], a[onclick*="search"], a[onclick*="showRefCode"], a[href*="openWindow"], a[href*="lookup"], a[href*="search"], a[href*="showRefCode"], img[title*="Search"], img[title*="Lookup"], input[type="image"][title*="Search"], input[type="image"][title*="Lookup"]');
-        const icon = Array.from(allIcons).find(i => (labelCell.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING) === Node.DOCUMENT_POSITION_FOLLOWING) ||
-          row.querySelector('a img') ||
-          row.querySelector('a') ||
-          row.querySelector('img, input[type="image"], button');
-        if (icon) ((icon.closest('a, button') || icon) as HTMLElement).click();
-      }, { label: labelText });
+      const iconId = (iconInfo as any).id as string | undefined;
+      if (iconId) {
+        // A real Playwright click is a trusted user gesture. Finacle's reference
+        // popup can be blocked when the same anchor is invoked with HTMLElement.click().
+        await finwFrame.locator(`#${iconId}`).click({ timeout: 10000 });
+      } else {
+        await finwFrame.evaluate(({ label }) => {
+          const cells = Array.from(document.querySelectorAll('td, th'));
+          const labelCell = cells.find(el => {
+            const t = (el.textContent?.trim() || '').replace(/\s+/g, ' ');
+            return t.length > 0 && t.toLowerCase().startsWith(label.toLowerCase());
+          });
+          if (!labelCell) return;
+          const row = labelCell.closest('tr');
+          if (!row) return;
+          const allIcons =
+            row.querySelectorAll('a[onclick*="openWindow"], a[onclick*="lookup"], a[onclick*="search"], a[onclick*="showRefCode"], a[href*="openWindow"], a[href*="lookup"], a[href*="search"], a[href*="showRefCode"], img[title*="Search"], img[title*="Lookup"], input[type="image"][title*="Search"], input[type="image"][title*="Lookup"]');
+          const icon = Array.from(allIcons).find(i => (labelCell.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING) === Node.DOCUMENT_POSITION_FOLLOWING) ||
+            row.querySelector('a img') ||
+            row.querySelector('a') ||
+            row.querySelector('img, input[type="image"], button');
+          if (icon) ((icon.closest('a, button') || icon) as HTMLElement).click();
+        }, { label: labelText });
+      }
       await this.page.waitForTimeout(1000);
       const popup = await popupPromise;
       if (popup) return popup;
@@ -2587,6 +2609,74 @@ export class AccountPage {
     } catch (e) {
       console.log(`selectLookupFirstOption failed for ${labelText}: ${e}`);
     }
+    if (!popup.isClosed()) await popup.close().catch(() => {});
+    return false;
+  }
+
+  // Selects only the lookup row containing the exact Excel code. Unlike the
+  // legacy first-option helper, this never substitutes a different result.
+  async selectLookupExactOption(labelText: string, code: string): Promise<boolean> {
+    const popup = await this.clickLookupIconByLabel(labelText);
+    if (!popup || popup.isClosed()) {
+      console.log(`Exact lookup popup not opened for ${labelText}`);
+      return false;
+    }
+
+    try {
+      await popup.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
+      await popup.waitForTimeout(1500);
+      const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const exactCode = new RegExp(`(^|\\s)${escaped}(\\s|$)`, 'i');
+      const frames = [popup.mainFrame(), ...popup.frames().filter(frame => frame !== popup.mainFrame())];
+
+      for (const frame of frames) {
+        const rows = frame.locator('tr');
+        const rowCount = await rows.count().catch(() => 0);
+        for (let index = 0; index < rowCount; index++) {
+          const row = rows.nth(index);
+          if (!(await row.isVisible().catch(() => false))) continue;
+          const rowText = (await row.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+          if (!exactCode.test(rowText)) continue;
+
+          const exactLink = row.locator('a').filter({ hasText: exactCode }).first();
+          const anyLink = row.locator('a').first();
+          if (await exactLink.isVisible().catch(() => false)) {
+            await exactLink.click({ timeout: 10000 });
+          } else if (await anyLink.isVisible().catch(() => false)) {
+            await anyLink.click({ timeout: 10000 });
+          } else {
+            const exactCell = row.locator('td').filter({ hasText: exactCode }).first();
+            if (!(await exactCell.isVisible().catch(() => false))) continue;
+            await exactCell.click({ timeout: 10000 });
+          }
+
+          console.log(`Selected exact lookup value for ${labelText}: ${code}`);
+          if (!popup.isClosed()) {
+            await popup.waitForEvent('close', { timeout: 3000 }).catch(() => {});
+          }
+          if (!popup.isClosed()) await popup.close().catch(() => {});
+          await this.page.waitForTimeout(1500);
+          if (/^Guarantee Type$/i.test(labelText)) {
+            const frame = this.getFinwFrame();
+            const selectedCode = await frame.locator('#guaranteeType').inputValue().catch(() => '');
+            const selectedDescription = await frame.locator('#guaranteeTypeDesc').inputValue().catch(() => '');
+            if (selectedCode.trim().toUpperCase() !== code.trim().toUpperCase() || !selectedDescription.trim()) {
+              console.log(
+                `Guarantee Type lookup did not populate code/description: ` +
+                `code='${selectedCode}', description='${selectedDescription}'`
+              );
+              return false;
+            }
+          }
+          return true;
+        }
+      }
+
+      console.log(`Exact lookup value '${code}' was not found for ${labelText}`);
+    } catch (error) {
+      console.log(`Exact lookup failed for ${labelText}=${code}: ${error}`);
+    }
+
     if (!popup.isClosed()) await popup.close().catch(() => {});
     return false;
   }
@@ -3965,14 +4055,62 @@ export class AccountPage {
     }
   }
 
-  async logScreenMessages() {
+  async getScreenMessages(): Promise<string[]> {
     try {
       const finwFrame = this.getFinwFrame();
-      const msgs = await finwFrame.locator('tr.alert, .error, .message, .success').allTextContents();
-      console.log(`Screen messages: ${JSON.stringify(msgs)}`);
+      const rawMessages = await finwFrame
+        .locator('tr.alert, .error, .message, .success')
+        .allTextContents();
+      const seen = new Set<string>();
+      return rawMessages
+        .map(message => message.replace(/\s+/g, ' ').trim())
+        .filter(message => {
+          const key = message.toLowerCase();
+          if (!message || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
     } catch (e) {
       console.log(`Could not read screen messages: ${e}`);
+      return [];
     }
+  }
+
+  async logScreenMessages(): Promise<void> {
+    const messages = await this.getScreenMessages();
+    console.log(`Screen messages: ${JSON.stringify(messages)}`);
+  }
+
+  async getRequestedCollateralTabs(): Promise<string[]> {
+    const messages = await this.getScreenMessages();
+    const tabs: string[] = [];
+    const seen = new Set<string>();
+    const add = (rawTab: string) => {
+      const tab = rawTab
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, character => character.toUpperCase());
+      const key = tab.toLowerCase();
+      if (tab && !seen.has(key)) {
+        seen.add(key);
+        tabs.push(tab);
+      }
+    };
+
+    for (const message of messages) {
+      // Finacle error rows identify the actual tab before the colon, e.g.
+      // "Receipt and Payment: Payment Receipt Tab has to be visited".
+      const labelledPrompt = message.match(
+        /^\s*([^:]{2,80})\s*:\s*.*(?:has\s+to\s+be\s+visited|must\s+be\s+visited|visit\b)/i
+      );
+      if (labelledPrompt) add(labelledPrompt[1]);
+
+      const visitPattern = /visit\s+(.+?)\s+(?:information|tab|details|section)\b/gi;
+      for (const match of message.matchAll(visitPattern)) add(match[1]);
+    }
+
+    console.log(`Requested collateral tabs: ${JSON.stringify(tabs)}`);
+    return tabs;
   }
 
   async checkHtmError(): Promise<boolean> {
@@ -9938,15 +10076,6 @@ export class AccountPage {
   }
 
 }
-
-
-
-
-
-
-
-
-
 
 
 

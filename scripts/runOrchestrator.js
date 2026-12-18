@@ -917,6 +917,14 @@ function main() {
       console.log(`[runOrchestrator] Instances eligible for next step: ${flowState.successfulInstances.join(', ')}`);
     }
 
+    const stopOnFailure = /^(Y|YES|TRUE|1|ON)$/i.test(String(step.stopOnFailure || '').trim());
+    if (stopOnFailure && (stepResult.exitCode !== 0 || failedCount > 0)) {
+      console.error(
+        `[runOrchestrator] Stopping flow after failed step because FlowConfig stopOnFailure=Y: ${file}`
+      );
+      break;
+    }
+
     // Prepare active instances for next step when the next step has no dataRowId of its own.
     flowState.activeInstances = flowState.successfulInstances.slice();
   }

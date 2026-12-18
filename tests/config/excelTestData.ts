@@ -720,13 +720,14 @@ const collateralExcel = loadCollateralFromExcel();
 const collateralLodgementRows = loadSection(
   process.env.COLLATERAL_LODGEMENT_STEP_DATA || process.env.STEP_DATA,
   collateralExcel ?? [],
-  'collateralLodgementTestData',
+  'data',
   {
-  flowName: 'collaterallodgement',
-  menuOption: 'HCLM',
-  function: 'Lodge',
-  enabled: 'Y',
-});
+    flowName: 'collaterallodgement',
+    menuOption: 'HCLM',
+    function: 'Lodge',
+    enabled: 'Y',
+  }
+);
 
 export const COLLATERAL_LODGEMENT_DATA = { collateralLodgementTestData: collateralLodgementRows };
 
