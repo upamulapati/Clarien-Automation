@@ -30,6 +30,9 @@ data/flow-step-data.json
 # Runtime product step data resolved from test-data.xlsx (generated at runtime)
 data/*-step-data.json
 
+# Runtime orchestrator flow state (generated per suite run)
+data/orchestrator-state.json
+
 scripts/buildCrmSheet.js
 
 *.png
