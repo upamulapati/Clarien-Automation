@@ -19,7 +19,8 @@ test(TERM_DEPOSIT_DATA.relatedPartyTestLabel, async ({ page }) => {
     accountId: RELATED_PARTY_ACCOUNT_ID,
     relationType: TERM_DEPOSIT_DATA.relatedPartyRelationType,
     relationCode: TERM_DEPOSIT_DATA.relatedPartyRelationCode,
-    relatedPartyCifCode: TERM_DEPOSIT_DATA.relatedPartyCifCode
+    relatedPartyCifCode: TERM_DEPOSIT_DATA.relatedPartyCifCode,
+    solId: TERM_DEPOSIT_DATA.solId
   };
   const { homePage } = await loginToFinacle(page, USERNAME, PASSWORD);
   const tdPage = new TermDepositPage(page);

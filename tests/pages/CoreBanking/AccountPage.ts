@@ -2379,18 +2379,22 @@ export class AccountPage {
 
         let candidateIndex = 0;
 
-        // First pass: fill the first enabled/editable text/number/textarea that is a direct sibling of the label cell.
+        // First pass: fill the Nth enabled/editable text/number/textarea that is a direct sibling of the label cell.
         let sibling = labelCell.nextElementSibling;
         while (sibling) {
-          const input = isTextInput(sibling) ? (sibling as HTMLInputElement) : sibling.querySelector('input[type="text"], input[type="number"], input:not([type]), textarea') as HTMLInputElement | null;
-          if (input && !input.disabled && !input.readOnly && !isCurrencyField(input)) {
-            if (candidateIndex < inputOffset) {
-              candidateIndex++;
-            } else {
-              input.focus();
-              setInput(input);
-              input.blur();
-              return { ok: true, id: input.id, name: input.name, via: 'sibling' };
+          const sibInputs = isTextInput(sibling)
+            ? [sibling as HTMLInputElement]
+            : Array.from(sibling.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) as HTMLInputElement[];
+          for (const input of sibInputs) {
+            if (input && !input.disabled && !input.readOnly && !isCurrencyField(input)) {
+              if (candidateIndex < inputOffset) {
+                candidateIndex++;
+              } else {
+                input.focus();
+                setInput(input);
+                input.blur();
+                return { ok: true, id: input.id, name: input.name, via: 'sibling' };
+              }
             }
           }
           // Stop at next label cell to avoid spilling into wrong field.
@@ -2402,18 +2406,22 @@ export class AccountPage {
         // and their hidden backend counterparts must be updated too.
         sibling = labelCell.nextElementSibling;
         while (sibling) {
-          const input = sibling.querySelector('input[type="text"], input:not([type]), textarea') as HTMLInputElement | null;
-          if (input && !isCurrencyField(input)) {
-            if (candidateIndex < inputOffset) {
-              candidateIndex++;
-            } else {
-              input.focus();
-              setInput(input);
-              input.blur();
-              if ((input.disabled || input.readOnly) && !backendUpdated) {
-                return { ok: false, reason: `disabled input '${input.id || input.name}' has no hidden backend field to update` };
+          const sibInputs = isTextInput(sibling)
+            ? [sibling as HTMLInputElement]
+            : Array.from(sibling.querySelectorAll('input[type="text"], input:not([type]), textarea')) as HTMLInputElement[];
+          for (const input of sibInputs) {
+            if (input && !isCurrencyField(input)) {
+              if (candidateIndex < inputOffset) {
+                candidateIndex++;
+              } else {
+                input.focus();
+                setInput(input);
+                input.blur();
+                if ((input.disabled || input.readOnly) && !backendUpdated) {
+                  return { ok: false, reason: `disabled input '${input.id || input.name}' has no hidden backend field to update` };
+                }
+                return { ok: true, id: input.id, name: input.name, via: 'sibling-disabled' };
               }
-              return { ok: true, id: input.id, name: input.name, via: 'sibling-disabled' };
             }
           }
           if ((sibling.textContent?.trim() || '').length > 2 && sibling.querySelector('input, textarea') === null) break;
@@ -2421,7 +2429,10 @@ export class AccountPage {
         }
         if (row) {
           const labelRect = (labelCell as HTMLElement).getBoundingClientRect();
-          const inputs = Array.from(row.querySelectorAll('input[type="text"], input:not([type]), textarea'))
+          const selectAfterLabel = Array.from(row.querySelectorAll('select')).some(s =>
+            (s as HTMLElement).getBoundingClientRect().left > labelRect.right
+          );
+          const inputs = selectAfterLabel ? [] : Array.from(row.querySelectorAll('input[type="text"], input:not([type]), textarea'))
             .filter(el => {
               const r = (el as HTMLElement).getBoundingClientRect();
               return r.left > labelRect.right && !isCurrencyField(el);
@@ -8841,7 +8852,20 @@ export class AccountPage {
         if (!labelCell) return { ok: false, reason: 'label not found' };
         const row = labelCell.closest('tr');
         if (!row) return { ok: false, reason: 'no row' };
-        const radios = Array.from(row.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        // Prefer radios in the label's adjacent cells only — Finacle two-column
+        // layouts put a different radio group (e.g. 'Autoclosure') in the same
+        // <tr> as the target group (e.g. 'Autorenewal'), and a whole-row search
+        // matches the wrong group's identically-named option.
+        let radios: HTMLInputElement[] = [];
+        let sib = labelCell.nextElementSibling;
+        while (sib) {
+          radios.push(...Array.from(sib.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]);
+          if ((sib.textContent?.trim() || '').length > 2 && sib.querySelector('input') === null) break;
+          sib = sib.nextElementSibling;
+        }
+        if (radios.length === 0) {
+          radios = Array.from(row.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        }
         let requiredDisabled = false;
         for (const radio of radios) {
           let text = '';
@@ -8881,7 +8905,7 @@ export class AccountPage {
       },
       { label: labelText, choiceNorm }
     ).catch(() => ({ ok: false, reason: 'exception' }));
-    if (result.ok) console.log(`Set radio '${choice}' for label '${labelText}'`);
+    if (result.ok) console.log(`Set radio '${choice}' for label '${labelText}' (${result.reason})`);
     return result.ok;
   }
 
@@ -8950,7 +8974,18 @@ export class AccountPage {
         match = opts.find(o => o.toLowerCase().split('-')[0].trim() === kw);
       }
       if (!match) {
-        match = opts.find(o => o.toLowerCase() === kw || o.toLowerCase().includes(kw));
+        match = opts.find(o => o.toLowerCase() === kw);
+      }
+      if (!match) {
+        // Exact match on the description side of 'CODE - Description' — 'Y - Yearly'
+        // must win over 'H - Half Yearly' for optionKeyword 'Yearly'.
+        match = opts.find(o => {
+          const parts = o.toLowerCase().split('-');
+          return parts.length > 1 && parts[parts.length - 1].trim() === kw;
+        });
+      }
+      if (!match) {
+        match = opts.find(o => o.toLowerCase().includes(kw));
       }
       if (match) {
         try {

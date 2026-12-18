@@ -25,7 +25,7 @@ test(`${SCREEN_CODE} - term deposit partial closure verification`, async ({ page
   expect(ACCOUNT_ID).toBe(EXPECTED_PARTIAL_CLOSURE_ACCOUNT);
   const { homePage } = await loginToFinacle(page, USERNAME, PASSWORD);
   const tdPage = new TermDepositPage(page);
-  const status = await tdPage.verifyClosure(SCREEN_CODE, ACCOUNT_ID);
+  const status = await tdPage.verifyClosure(SCREEN_CODE, ACCOUNT_ID, TERM_DEPOSIT_DATA.solId);
 
   console.log('====================================');
   console.log('TD PARTIAL CLOSURE VERIFICATION STATUS:', status ?? 'Closure authorization completed');

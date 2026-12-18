@@ -8,16 +8,28 @@ import { getTermDepositAccounts } from '../../helpers/sharedState';
 const USERNAME = CREDENTIALS.secondCredentials.username;
 const PASSWORD = CREDENTIALS.secondCredentials.password;
 
-// Hardcoded fallback account ID (visible in code). The captured account from
-// termdepositscreation.spec.ts is preferred when available.
-//const ACCOUNT_ID = '9200000681';
+// Prefer the latest created term deposit account captured in shared-state.json
+// (written by the creation spec, keyed by scheme code). The worksheet's
+// verificationAccountId / modificationAccountId remain as fallbacks for
+// standalone runs where no account has been captured yet.
+const sharedAccounts = getTermDepositAccounts();
+const sharedValues = Object.values(sharedAccounts);
+const accountFromState =
+  sharedAccounts[String(TERM_DEPOSIT_DATA.schemeCode ?? '')] ||
+  sharedValues[sharedValues.length - 1] ||
+  '';
+const ACCOUNT_ID = String(
+  accountFromState ||
+  TERM_DEPOSIT_DATA.verificationAccountId ||
+  TERM_DEPOSIT_DATA.modificationAccountId ||
+  ''
+).trim();
+const VERIFY_SCREEN = String(TERM_DEPOSIT_DATA.screens?.verify || 'HOAACVTD').trim();
 
-const ACCOUNT_ID = String(TERM_DEPOSIT_DATA.verificationAccountId ?? '').trim();
-
-test(`${TERM_DEPOSIT_DATA.screens.verify} - verify term deposit account creation`, async ({ page }) => {
+test(`${VERIFY_SCREEN} - verify term deposit account`, async ({ page }) => {
   test.setTimeout(300000);
   if (!ACCOUNT_ID) {
-    throw new Error('verificationAccountId is not configured in the term_deposits sheet');
+    throw new Error('verificationAccountId is not configured and no captured account was found in shared state');
   }
 
   console.log(`Verifying term deposit account: ${ACCOUNT_ID}`);
@@ -25,73 +37,26 @@ test(`${TERM_DEPOSIT_DATA.screens.verify} - verify term deposit account creation
   const { homePage } = await loginToFinacle(page, USERNAME, PASSWORD);
   const tdPage = new TermDepositPage(page);
 
-  console.log('Selecting Core Server...');
-  await tdPage.selectCoreServer();
-  await page.waitForTimeout(5000);
-
-  console.log(`Searching for ${TERM_DEPOSIT_DATA.screens.verify}...`);
-  await tdPage.searchMenu(TERM_DEPOSIT_DATA.screens.verify);
-  await page.waitForTimeout(3000);
-
-  console.log('Selecting Verify function...');
-  await tdPage.selectVerifyFunction().catch(() => {});
-
-  console.log(`Entering A/c ID: ${ACCOUNT_ID}`);
-  await tdPage.enterTemporaryAccountId(ACCOUNT_ID).catch(async () => {
-    await tdPage.enterHacmAccountId(ACCOUNT_ID).catch(() => {});
-  });
-
-  console.log('Clicking Go...');
-  await tdPage.acceptButton.click().catch(() => {});
-  await page.waitForTimeout(5000);
-
-  await tdPage.visitTab('General');
-  await tdPage.visitTab('Interest & Tax');
-  await tdPage.visitTab('Scheme');
-  await tdPage.visitTab('Flow');
-  await tdPage.visitTab('Renewal');
-  await tdPage.visitTab('Related Party');
-
-  console.log('Clicking Submit...');
-  await tdPage.clickSubmit().catch(() => {});
-  await page.waitForTimeout(4000).catch(() => {});
-
-  // Accept any non-blocking warnings/exceptions before reading the final status.
-  let warningText: string | null = null;
-  if (!page.isClosed()) {
-    warningText = await tdPage.acceptWarningPopup().catch(() => null);
-    await page.waitForTimeout(3000).catch(() => {});
-  }
-
-  // Capture the on-screen status text after the warnings are dismissed.
-  let statusMessage = await tdPage.getStatusMessage();
-  console.log('Post-accept status message:', statusMessage);
-
-  // getStatusMessage() may return the warning header (e.g. "Error Details"),
-  // so fall back to scanning every frame's body text for the success phrase.
-  if (!statusMessage || /error\s*details/i.test(statusMessage)) {
-    for (const frame of page.frames()) {
-      const body = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-      const match = body.match(/[^.!?\n]{0,120}(?:successfully|completed|verified|authorized|authorised|created|added|modified|deleted|disbursed|linked|generated)[^.!?\n]{0,120}[.!?\n]?/i);
-      if (match) {
-        statusMessage = match[0].trim();
-        console.log('Fallback status from body:', statusMessage);
-        break;
-      }
-    }
-  }
-
-  // If the only feedback was the accepted warning/information popup, treat it as the status.
-  if (!statusMessage && warningText) {
-    statusMessage = `Warning accepted: ${warningText}`;
-    console.log('Using accepted warning as status:', statusMessage);
-  }
+  const { status, failures } = await tdPage.verifyTermDepositDetails(
+    VERIFY_SCREEN,
+    ACCOUNT_ID,
+    TERM_DEPOSIT_DATA
+  );
 
   console.log('====================================');
-  console.log('TERM DEPOSIT VERIFICATION STATUS:', statusMessage ?? 'No status message captured');
-  expect(statusMessage, `Expected a successful verification message, but got: ${statusMessage}`).toBeTruthy();
-  expect(statusMessage).toMatch(/(?:successfully|completed|verified|authorized|authorised|created|added|modified|deleted|disbursed|linked|generated|accepted|warning|information)/i);
+  if (failures.length > 0) {
+    console.log(`TERM DEPOSIT VERIFICATION FIELD MISMATCHES (${failures.length}):`);
+    for (const f of failures) console.log(`  ${f}`);
+  }
+  console.log('TERM DEPOSIT VERIFICATION STATUS:', status ?? 'No status message captured');
   console.log('====================================');
+
+  expect(failures, `Verification field mismatches: ${failures.join('; ')}`).toEqual([]);
+  expect(status, `Expected a successful verification message, but got: ${status}`).toBeTruthy();
+  // Finacle error banners ("752 - The account creation is already authorized.")
+  // must not false-match the success keywords below.
+  expect(status).not.toMatch(/\b[A-Z]{0,3}\d{3,4}\s*-\s|already authorized|already verified/i);
+  expect(status).toMatch(/(?:successfully|completed|verified|authorized|authorised|created|added|modified|deleted|disbursed|linked|generated)/i);
 
   if (!page.isClosed()) {
     console.log('Logging out...');

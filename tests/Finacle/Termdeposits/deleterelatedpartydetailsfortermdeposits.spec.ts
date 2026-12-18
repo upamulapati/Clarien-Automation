@@ -19,7 +19,8 @@ test('HOAACMTD - delete related party details from term deposit account', async 
 
   const statusMessage = await tdPage.deleteRelatedPartyDetails(
     TERM_DEPOSIT_DATA.screens.modify,
-    ACCOUNT_ID
+    ACCOUNT_ID,
+    TERM_DEPOSIT_DATA.solId
   );
 
   console.log('====================================');

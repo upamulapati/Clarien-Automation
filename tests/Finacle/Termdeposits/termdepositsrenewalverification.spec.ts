@@ -15,7 +15,7 @@ test(`${SCREEN_CODE} - term deposit renewal verification`, async ({ page }) => {
   const tdPage = new TermDepositPage(page);
 
   console.log(`Verifying renewal for term deposit account: ${ACCOUNT_ID}`);
-  const statusMessage = await tdPage.verifyTermDepositRenewal(SCREEN_CODE, ACCOUNT_ID);
+  const statusMessage = await tdPage.verifyTermDepositRenewal(SCREEN_CODE, ACCOUNT_ID, TERM_DEPOSIT_DATA.solId);
 
   console.log('====================================');
   console.log('TERM DEPOSIT RENEWAL VERIFICATION COMPLETED');

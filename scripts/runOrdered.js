@@ -404,15 +404,13 @@ for (let i = 0; i < files.length; i++) {
     delete stepOverrides.HPORDM_STEP_DATA;
   }
 
-  // Inject term deposit step data for any term-deposit spec (filtered by flowName)
+  // Inject term deposit step data for the current FlowConfig instance (dataRowId)
   if (file.includes('Termdeposits')) {
     try {
-      const stepFile = resolveProduct(
-        'term_deposits',
-        'termdeposit',
+      const stepFile = resolveFlowData(
+        steps[i]?.dataSheet || 'term_deposits',
+        steps[i]?.dataRowId ?? 1,
         path.resolve(cwd, 'data', 'term-deposit-step-data.json'),
-        'termDepositTestData',
-        { flowName: 'termdeposit', menuOption: 'HOAACTD', function: 'Add', enabled: 'Y' },
         resolvedExcelPath,
         flowConfigWorkbook
       );

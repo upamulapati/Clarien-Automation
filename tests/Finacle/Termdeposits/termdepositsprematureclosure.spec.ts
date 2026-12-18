@@ -32,7 +32,7 @@ test(`${SCREEN_CODE} - term deposit premature closure`, async ({ page }) => {
   }
   console.log(`Performing premature closure for TD account: ${ACCOUNT_ID}`);
 
-  const status = await tdPage.prematureClosure(SCREEN_CODE, ACCOUNT_ID, FUNCTION_OPTION, TERM_DEPOSIT_DATA.repaymentAccountId);
+  const status = await tdPage.prematureClosure(SCREEN_CODE, ACCOUNT_ID, FUNCTION_OPTION, TERM_DEPOSIT_DATA.repaymentAccountId, TERM_DEPOSIT_DATA.solId);
 
   console.log('====================================');
   console.log('PREMATURE CLOSURE COMPLETED SUCCESSFULLY');
