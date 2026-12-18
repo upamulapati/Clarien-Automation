@@ -140,7 +140,10 @@ export class ServicePackPage {
       const GUARANTEE_TYPE = 'G002';
       const COLLATERAL_VALUE = '500';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Lodge');
       await this.accountPage.selectCollateralDropdown('Guarantee');
@@ -190,7 +193,10 @@ export class ServicePackPage {
     try {
       const collateralId = collateralIdOverride ?? readLatestCollateralId() ?? 'RBU3547';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Verify');
       await this.accountPage.selectCollateralDropdown('Guarantee');
@@ -249,7 +255,10 @@ export class ServicePackPage {
       const PREMIUM_AMT = '500';
       const FREQUENCY = 'Monthly';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Lodge');
       await this.accountPage.selectCollateralDropdown('Immovable Property');
@@ -341,7 +350,10 @@ export class ServicePackPage {
     try {
       const collateralId = collateralIdOverride ?? readLatestCollateralId() ?? 'RBU3547';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Verify');
       await this.accountPage.selectCollateralDropdown('Immovable Property');
@@ -382,7 +394,10 @@ export class ServicePackPage {
       const LOAN_TO_VALUE_PERCENT = '100';
       const collateralId = collateralIdOverride ?? readLatestCollateralId() ?? 'RBU3547';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.linkage);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.linkage
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.logVisibleFields('HSCLM criteria screen');
       await this.accountPage.selectCollateralDropdown('Link');
@@ -437,7 +452,10 @@ export class ServicePackPage {
       const TO_DISTINCTIVE_NO = '171';
       const NO_OF_UNITS = '20000';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Lodge');
       await this.accountPage.selectCollateralDropdown('Mutual Fund Units');
@@ -493,7 +511,10 @@ export class ServicePackPage {
       const SURRENDER_VALUE = '10000';
       const MODIFIED_SURRENDER_VALUE = '11000';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Lodge');
       await this.accountPage.selectCollateralDropdown('Life Insurance');
@@ -565,7 +586,10 @@ export class ServicePackPage {
     try {
       const collateralId = collateralIdOverride ?? readLatestCollateralId() ?? 'RBU3547';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.maintenance);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.maintenance
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.selectCollateralDropdown('Verify');
       await this.accountPage.selectCollateralDropdown('Life Insurance');
@@ -604,7 +628,10 @@ export class ServicePackPage {
       const LOAN_TO_VALUE_PERCENT = '100';
       const collateralId = collateralIdOverride ?? readLatestCollateralId() ?? 'RBU3547';
       await this.accountPage.selectCoreServer();
-      await this.accountPage.searchMenu(COMMON_DATA.collateralLodgement.screens.linkage);
+      await this.accountPage.ensureSolContext(
+        COMMON_DATA.collateralLodgement.solId,
+        COMMON_DATA.collateralLodgement.screens.linkage
+      );
       await this.page.waitForTimeout(3000);
       await this.accountPage.logVisibleFields('HSCLM criteria screen');
       await this.accountPage.selectCollateralDropdown('Link');

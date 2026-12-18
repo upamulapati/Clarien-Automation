@@ -34,7 +34,7 @@ export interface SharedState {
     latest?: string;
     ids: string[];
   };
-  collateralRecords?: { type: string; id: string }[];
+  collateralRecords?: CollateralRecord[];
   transactionIds?: string[];
   termDepositAccounts?: Record<string, string>;
   topUpDepositAccounts?: Record<string, string>;
@@ -59,6 +59,13 @@ export interface SharedState {
   inventoryDoubleLockDate?: string;
   hpordmId?: string;
   [suiteName: string]: any;
+}
+
+export interface CollateralRecord {
+  type: string;
+  id: string;
+  instance?: string;
+  operation?: string;
 }
 
 export function readSharedState(): SharedState {
@@ -348,9 +355,66 @@ export function resetCollateralIds(): void {
   console.log('[sharedState] Cleared persisted collateral ids and records');
 }
 
-export function readCollateralRecords(): { type: string; id: string }[] {
+export function readCollateralRecords(): CollateralRecord[] {
   const state = readSharedState();
   return state.collateralRecords ?? [];
+}
+
+export function readCollateralRecordForInstance(
+  instance: string | number,
+  suiteName?: string
+): CollateralRecord | undefined {
+  const key = String(instance);
+  const suite = suiteName || getSuiteName('collaterallodgement');
+  const result = getInstanceResult(key, suite);
+  if (result?.collateralId) {
+    return {
+      instance: key,
+      id: String(result.collateralId),
+      type: String(result.collateralType || 'Unknown'),
+      operation: result.operation ? String(result.operation) : undefined,
+    };
+  }
+  return readCollateralRecords().find(record => String(record.instance || '') === key);
+}
+
+export function recordCollateralForInstance(
+  instance: string | number,
+  id: string,
+  type: string,
+  operation: string,
+  suiteName?: string
+): void {
+  if (!id || !String(id).trim()) return;
+  const key = String(instance);
+  const suite = suiteName || getSuiteName('collaterallodgement');
+  updateSharedState((state: any) => {
+    const existingIds = state.collateralIds ?? { ids: [] };
+    state.collateralIds = {
+      latest: id,
+      ids: [id, ...(existingIds.ids ?? []).filter((existingId: string) => existingId !== id)],
+    };
+
+    const records: CollateralRecord[] = state.collateralRecords ?? [];
+    const nextRecord = { instance: key, id, type, operation };
+    const recordIndex = records.findIndex(record =>
+      String(record.instance || '') === key &&
+      String(record.operation || '').toLowerCase() === operation.toLowerCase()
+    );
+    if (recordIndex >= 0) records[recordIndex] = nextRecord;
+    else records.unshift(nextRecord);
+    state.collateralRecords = records;
+
+    applyInstanceResult(state, suite, key, {
+      status: 'passed',
+      collateralId: id,
+      collateralType: type,
+      operation,
+    });
+  });
+  console.log(
+    `[sharedState] Persisted ${operation} collateral instance ${key}: ${type} (${id})`
+  );
 }
 
 // The collateral records are pushed in worksheet order, but each new record is

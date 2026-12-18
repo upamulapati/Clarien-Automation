@@ -4,8 +4,10 @@ import { AccountPage } from '../../pages/CoreBanking/AccountPage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
 import COMMON_DATA from '../../../data/common-data.json';
 import { CREDENTIALS } from '../../../data/credentials';
-import { readFirstCollateralId, readLatestLoanAccount } from '../../helpers/sharedState';
+import { readCollateralRecordForInstance, readFirstCollateralId, readLatestLoanAccount } from '../../helpers/sharedState';
 import { COLLATERAL_LODGEMENT_DATA } from '../../config/excelTestData';
+import { getSelectedInstances } from '../../helpers/flowStepData';
+import { runCollateralHccsPrevalidation } from './collateralHccsPrevalidation';
 
 // Collateral linking (HSCLM) is performed by the maker user.
 const USERNAME = CREDENTIALS.credentials.username;
@@ -20,7 +22,12 @@ const TD_ACCOUNT_ID = scenario.linkAccountId || readLatestLoanAccount();
 
 // Collateral ID to link. Prefer the id persisted by the previous specs;
 // the Excel sheet can also override with an existing id.
-const COLLATERAL_ID = scenario.collateralId || readFirstCollateralId();
+const selectedInstance = getSelectedInstances()?.[0] || String(scenario.instance || '');
+const instanceRecord = selectedInstance
+  ? readCollateralRecordForInstance(selectedInstance, 'collaterallodgement')
+  : undefined;
+const COLLATERAL_ID =
+  scenario.collateralId || scenario['Collateral ID'] || instanceRecord?.id || readFirstCollateralId();
 
 // Apportioned value, loan-to-value percent and margin percent are now driven by the same Excel sheet.
 // The Apportioned Value must equal the desired value in Excel; the LTV% is derived from it.
@@ -37,6 +44,11 @@ test.beforeEach(async ({ page }) => {
   // Step 1: Login to finacle.
   ({ homePage } = await loginToFinacle(page, USERNAME, PASSWORD));
   collateralPage = new AccountPage(page);
+  await runCollateralHccsPrevalidation(
+    collateralPage,
+    scenario,
+    COMMON_DATA.collateralLodgement.screens.linkage
+  );
 });
 
 // HSCLM - Link a lodged (term deposit) collateral to an account following the
@@ -44,13 +56,7 @@ test.beforeEach(async ({ page }) => {
 test('HSCLM - link collateral to account', async ({ page }) => {
   console.log(`Linking collateral ${COLLATERAL_ID} to A/c ${TD_ACCOUNT_ID}`);
 
-  // Step 1: Select "core server" from the solution drop down.
-  console.log('Selecting Core Server...');
-  await collateralPage.selectCoreServer();
-
-  // Step 2: Type menu option "HSCLM" in finacle.
-  console.log('Searching for HSCLM...');
-  await collateralPage.searchMenu(COMMON_DATA.collateralLodgement.screens.linkage);
+  // HCCS prevalidation has already loaded HSCLM in beforeEach.
   await page.waitForTimeout(3000);
 
   // Diagnostic: surface the criteria-screen field ids.

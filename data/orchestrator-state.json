@@ -1,13 +1,23 @@
 {
   "flows": {
-    "paymentorder": {
+    "collaterallodgement": {
       "activeInstances": [
-        "23"
+        "10"
       ],
       "successfulInstances": [
-        "23"
+        "10"
       ],
-      "instanceOutputs": {}
+      "instanceOutputs": {
+        "1": "RBU3618",
+        "2": "RBU3619",
+        "3": "RBU3620",
+        "4": "RBU3621",
+        "5": "RBU3622",
+        "6": "RBU3623",
+        "7": "RBU3624",
+        "8": "RBU3625",
+        "9": "RBU3626"
+      }
     }
   }
 }
