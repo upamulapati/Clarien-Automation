@@ -293,9 +293,24 @@ function resolve(dataSheet, dataRowId, outputPath, excelPath, workbook) {
     }
   } else if (dataSheet.toLowerCase() === 'retail_loans') {
     // Group rows by instance. The main row has Sheet='Main' (or empty); any
-    // row with Sheet='Related Party' belongs to the same account instance.
+    // following Sheet='Related Party' continuation rows belong to that main
+    // account instance even when their instance cell is intentionally blank.
+    let currentInstance = '';
+    const groupedRows = rows.map(row => {
+      const explicitInstance = String(row.instance ?? '').trim();
+      const sheet = String(row.Sheet || '').trim().toLowerCase();
+      if (explicitInstance) {
+        currentInstance = explicitInstance;
+      }
+      const resolvedInstance =
+        explicitInstance || (sheet === 'related party' ? currentInstance : '');
+      return { row, resolvedInstance };
+    });
+
     for (const id of ids) {
-      const groupRows = rows.filter(r => Number(r.instance) === id);
+      const groupRows = groupedRows
+        .filter(entry => Number(entry.resolvedInstance) === id)
+        .map(entry => entry.row);
       if (groupRows.length === 0) {
         console.warn(`[flowDataResolver] No rows with instance=${id} in sheet "${dataSheet}" - skipping.`);
         continue;
