@@ -8056,7 +8056,7 @@ export class AccountPage {
   // Sets the Next Print Date field on the General Details tab. Defaults to
   // a date 7 days in the future to satisfy the "later than or same as BOD" rule;
   // pass a DD-MM-YYYY string to override.
-  async setNextPrintDate(date?: string) {
+  async setNextPrintDate(date?: string): Promise<boolean> {
     try {
       const finwFrame = this.getFinwFrame();
       const base = new Date();
@@ -8081,12 +8081,14 @@ export class AccountPage {
           await field.press('Tab');
           await this.page.waitForTimeout(1000);
           console.log(`Set next print date in ${sel}: ${dateStr}`);
-          return;
+          return true;
         }
       }
-      console.log('Next print date field not found, skipping');
+      console.log('Next print date field not found');
+      return false;
     } catch (e) {
-      console.log(`Could not set next print date, skipping: ${e}`);
+      console.log(`Could not set next print date: ${e}`);
+      return false;
     }
   }
 
@@ -8189,6 +8191,35 @@ export class AccountPage {
       console.log(`Could not navigate to next related party record: ${e}`);
       return false;
     }
+  }
+
+  // Finds an existing Related Party record by CIF without creating a new row.
+  // The record navigator can wrap in some Finacle builds, so stop when a CIF
+  // repeats as well as when the next-record control becomes unavailable.
+  async findRelatedPartyRecordByCif(cif: string): Promise<boolean> {
+    const expected = String(cif).trim().padStart(10, '0');
+    const seen = new Set<string>();
+
+    for (let index = 0; index < 25; index++) {
+      const rpFrame = await this.getRelatedPartyFrame(this.getFinwFrame());
+      const cifField = rpFrame.locator(
+        'input[name="relatedpartydetails.cifId"], #cifId, input[name="cifId"], #customerId, #cifNo, #relCifId'
+      ).last();
+      const current = (await cifField.inputValue().catch(() => '')).trim().padStart(10, '0');
+      console.log(`Related Party record ${index + 1} CIF: ${current}`);
+
+      if (current === expected) {
+        console.log(`Found existing Related Party CIF ${expected}`);
+        return true;
+      }
+      if (seen.has(current)) break;
+      if (current) seen.add(current);
+
+      if (!(await this.goToNextRelatedPartyRecord())) break;
+    }
+
+    console.log(`Existing Related Party CIF ${expected} was not found`);
+    return false;
   }
 
   // Marks the currently displayed related party record for deletion by ticking
@@ -8915,24 +8946,54 @@ export class AccountPage {
     const wantChecked = /^(y|yes|true|1)$/i.test(value);
     const result = await finwFrame.evaluate(
       ({ label, wantChecked }) => {
-        const cells = Array.from(document.querySelectorAll('td, th, div, span'));
+        const cells = Array.from(document.querySelectorAll('label, td, th, div, span')) as HTMLElement[];
         const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
         const labelNorm = normalize(label);
-        const labelCell = cells.find(el => {
-          const t = normalize(el.textContent?.trim() || '');
-          return t.length > 0 && t.startsWith(labelNorm);
-        });
+        const matches = cells
+          .map((el) => ({ el, text: normalize(el.textContent?.trim() || '') }))
+          .filter(({ text }) => text === labelNorm || text.startsWith(labelNorm))
+          .sort((a, b) => {
+            if (a.text === labelNorm && b.text !== labelNorm) return -1;
+            if (b.text === labelNorm && a.text !== labelNorm) return 1;
+            return a.text.length - b.text.length;
+          });
+        const labelCell = matches[0]?.el;
         if (!labelCell) return { ok: false, reason: 'label not found' };
+
+        if (labelCell instanceof HTMLLabelElement && labelCell.htmlFor) {
+          const associated = document.getElementById(labelCell.htmlFor) as HTMLInputElement | null;
+          if (associated?.type === 'checkbox' && !associated.disabled) {
+            if (associated.checked !== wantChecked) associated.click();
+            return { ok: true, reason: 'associated label', id: associated.id, name: associated.name };
+          }
+        }
+
+        const nearbyContainer = labelCell.closest('label') || labelCell.parentElement;
+        const nearby = nearbyContainer?.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+        if (nearby && !nearby.disabled) {
+          if (nearby.checked !== wantChecked) nearby.click();
+          return { ok: true, reason: 'nearby checkbox', id: nearby.id, name: nearby.name };
+        }
+
         const row = labelCell.closest('tr');
         if (!row) return { ok: false, reason: 'no row' };
-        // Check the row and all nested cells for a checkbox.
-        const boxes = Array.from(row.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
-        for (const box of boxes) {
-          if (box.disabled) continue;
-          if (box.checked === wantChecked) return { ok: true, reason: 'already correct', id: box.id, name: box.name };
-          box.scrollIntoView({ block: 'nearest' });
-          if (wantChecked) box.click(); else box.click(); // click toggles; we already checked state above, so one click is enough
-          return { ok: true, reason: 'toggled', id: box.id, name: box.name };
+        const labelRect = labelCell.getBoundingClientRect();
+        const boxes = (Array.from(row.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[])
+          .filter((box) => !box.disabled)
+          .sort((a, b) => {
+            const ar = a.getBoundingClientRect();
+            const br = b.getBoundingClientRect();
+            const ay = Math.abs((ar.top + ar.bottom) / 2 - (labelRect.top + labelRect.bottom) / 2);
+            const by = Math.abs((br.top + br.bottom) / 2 - (labelRect.top + labelRect.bottom) / 2);
+            return ay - by || Math.abs(ar.left - labelRect.left) - Math.abs(br.left - labelRect.left);
+          });
+        const box = boxes[0];
+        if (box) {
+          if (box.checked !== wantChecked) {
+            box.scrollIntoView({ block: 'nearest' });
+            box.click();
+          }
+          return { ok: true, reason: 'nearest checkbox', id: box.id, name: box.name };
         }
         return { ok: false, reason: 'no enabled checkbox' };
       },
@@ -9160,7 +9221,7 @@ export class AccountPage {
     startDate?: string;
     holidayStatus?: string;
     calendarBase?: string;
-  }) {
+  }): Promise<string> {
     const finwFrame = this.getFinwFrame();
     const queue = [
       data.frequency,
@@ -9170,7 +9231,7 @@ export class AccountPage {
       data.holidayStatus,
       data.calendarBase,
     ].map((v) => (v === undefined || v === null ? '' : String(v).trim()));
-    if (queue.every((v) => !v)) return;
+    if (queue.every((v) => !v)) return '';
 
     try {
       const result = await finwFrame.evaluate((values: string[]) => {
@@ -9233,8 +9294,10 @@ export class AccountPage {
         return applied.join('; ');
       }, queue);
       console.log('fillStatementFrequencyGroup result:', result);
+      return result;
     } catch (e) {
       console.log('Could not fill Statement Frequency group:', e);
+      return `error: ${e}`;
     }
   }
 
@@ -10111,6 +10174,3 @@ export class AccountPage {
   }
 
 }
-
-
-

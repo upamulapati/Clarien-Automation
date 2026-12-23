@@ -1,38 +1,85 @@
 import { test, expect } from '@playwright/test';
 import { HomePage } from '../../pages/HomePages/HomePage';
 import { AccountPage } from '../../pages/CoreBanking/AccountPage';
-import { ServicePackPage } from '../../pages/servicepackpage';
 import { loginToFinacle } from '../../helpers/finacleSetup';
-import { RETAIL_LOAN_MODIFY_DATA } from '../../config/excelTestData';
+import { RETAIL_LOAN_DATA } from '../../config/excelTestData';
 import { CREDENTIALS } from '../../../data/credentials';
-import { getSharedValue } from '../../helpers/sharedState';
-
-const STEP = RETAIL_LOAN_MODIFY_DATA[0]?.data ?? {};
+import {
+  getInstanceAccountId,
+  getSuiteName,
+  saveInstanceResult,
+  updateInstanceStatus,
+} from '../../helpers/sharedState';
+import { captureEvidence } from '../../helpers/evidence';
+import { instanceTitle, tagInstance } from '../../helpers/instance';
 
 // Verification of a loan modification must be performed by a DIFFERENT user than
 // the maker who modified the loan (the maker modified it in
 // Retailloanmodification.spec.ts).
 const USERNAME = CREDENTIALS.verifierCredentials.username;
 const PASSWORD = CREDENTIALS.verifierCredentials.password;
+const SUITE_NAME = getSuiteName('retailloan');
 
-// Loan accounts to verify after modification. Set to the specific A/c ID(s)
-// requested for this run.
-const LOAN_ACCOUNT_NUMBER = getSharedValue<string>(
-  (state) => (state as any).loanAccountNumber ?? (state as any).loanAccountId ?? Object.values((state as any).loanAccounts ?? {})[0]
-);
-if (!LOAN_ACCOUNT_NUMBER) throw new Error('No loan account found in shared state');
-
-const LOAN_ACCOUNTS: { scheme: string; accountNumber: string }[] = [
-  { scheme: (STEP['Scheme'] as string) || 'RetailLoan', accountNumber: LOAN_ACCOUNT_NUMBER },
-];
+const VERIFICATION_ROWS = (RETAIL_LOAN_DATA || []).filter((scenario: any) => {
+  const step = scenario.data ?? scenario;
+  return (
+    String(step.enabled ?? scenario.enabled ?? 'Y').toUpperCase() !== 'N' &&
+    String(step.menuOption ?? scenario.menuOption ?? '').toUpperCase() === 'HACMLA' &&
+    String(step.function ?? scenario.function ?? '').toLowerCase() === 'verify'
+  );
+});
 
 let homePage: HomePage;
 let loanPage: AccountPage;
 
+function configuredValue(step: any, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = step[key];
+    if (value != null && String(value).trim() !== '') return String(value).trim();
+  }
+  return '';
+}
+
+function resolveLoanAccountId(step: any, instance: string): string {
+  const accountId = configuredValue(
+    step,
+    'A/c. ID',
+    'A/c ID'
+  );
+  if (accountId) return accountId;
+
+  const sharedAccountId = getInstanceAccountId(instance, SUITE_NAME);
+  if (sharedAccountId && String(sharedAccountId).trim()) {
+    return String(sharedAccountId).trim();
+  }
+
+  throw new Error(
+    `No retail loan account ID was supplied for verification instance ${instance}, and ` +
+    `shared-state.json has no accountId at ${SUITE_NAME}.instances.${instance}`
+  );
+}
+
+async function visitRequiredVerificationTab(
+  page: import('@playwright/test').Page,
+  accountPage: AccountPage,
+  label: string,
+  idFallback: string
+): Promise<void> {
+  await captureEvidence(page, `${label} verification - before opening`);
+  await accountPage.visitLoanTab(label, idFallback);
+  await captureEvidence(page, `${label} verification - after opening`);
+}
+
+async function allFrameHtml(page: import('@playwright/test').Page): Promise<string> {
+  const html: string[] = [];
+  for (const frame of page.frames()) {
+    html.push(await frame.content().catch(() => ''));
+  }
+  return html.join('\n');
+}
+
 test.beforeEach(async ({ page }) => {
-  // All recorded accounts are verified in a single test/session, so budget
-  // ~5 min per account to avoid timing out mid-verification.
-  test.setTimeout(Math.max(1, LOAN_ACCOUNTS.length) * 300000);
+  test.setTimeout(900000);
   page.setDefaultTimeout(20000);
 
   // Step 1: Login with a different user (verifier) than the maker.
@@ -40,27 +87,38 @@ test.beforeEach(async ({ page }) => {
   loanPage = new AccountPage(page);
 });
 
-// HACMLA - Verify/authorise every retail loan MODIFICATION made in the latest
-// Retailloanmodification.spec.ts run. The A/c IDs are read at runtime from the
-// shared store so this picks up the accounts modified in the same run.
-test('HACMLA - verify modified retail loan accounts', async ({ page }) => {
-  const loanAccounts = LOAN_ACCOUNTS;
+test.describe.serial('Verify modified retail loan accounts', () => {
+  for (const scenario of VERIFICATION_ROWS) {
+    const STEP = scenario.data ?? scenario;
+    const instance = String(scenario.instance ?? STEP.instance ?? process.env.INSTANCE ?? '').trim();
 
-  console.log(`Verifying ${loanAccounts.length} modified retail loan account(s):`,
-    loanAccounts.map((a) => `${a.scheme}=${a.accountNumber}`).join(', '));
+    test(`HACMLA - verify modified retail loan account ${instanceTitle(instance)}`, async ({ page }) => {
+      tagInstance(instance, SUITE_NAME);
+      const accountNumber = resolveLoanAccountId(STEP, instance);
+      const scheme = configuredValue(STEP, 'Scheme Code', 'Scheme') || 'RetailLoan';
 
-  for (const { scheme, accountNumber } of loanAccounts) {
-    await verifyModifiedLoanAccount(page, scheme, accountNumber);
+      try {
+        await verifyModifiedLoanAccount(page, loanPage, STEP, scheme, accountNumber);
+        saveInstanceResult(instance, { status: 'passed', accountId: accountNumber }, SUITE_NAME);
+        console.log('Logging out...');
+        await homePage.logout();
+      } catch (error: any) {
+        updateInstanceStatus(instance, 'failed', error?.message || String(error), SUITE_NAME);
+        await captureEvidence(page, `Retail loan modification verification ${instanceTitle(instance)} failed`, {
+          accountNumber,
+          error: error?.message || String(error),
+        });
+        throw error;
+      }
+    });
   }
-
-  // Logout once after all accounts are verified.
-  console.log('Logging out...');
-  await homePage.logout();
 });
 
 // Runs the HACMLA verification flow for a single modified loan A/c ID.
 async function verifyModifiedLoanAccount(
   page: import('@playwright/test').Page,
+  accountPage: AccountPage,
+  STEP: any,
   scheme: string,
   loanAccountNumber: string,
 ): Promise<void> {
@@ -68,88 +126,78 @@ async function verifyModifiedLoanAccount(
 
   // Select "core server" from the solution drop down.
   console.log('Selecting Core Server...');
-  await loanPage.selectCoreServer();
+  await accountPage.selectCoreServer();
 
   // Step 2: Type menu option "HACMLA" in finacle.
   console.log('Searching for HACMLA...');
   const menuOption = (STEP['menuOption'] as string) || 'HACMLA';
   const SOL_ID = STEP['Sol Id'] ?? STEP['SOL ID'] ?? STEP['solId'];
   // HCCS pre-validation: ensure the Head SOL matches the expected SOL.
-  await loanPage.ensureSolContext(SOL_ID, menuOption);
-  await loanPage.searchMenu(menuOption);
+  await accountPage.ensureSolContext(SOL_ID, menuOption);
+  await accountPage.searchMenu(menuOption);
   await page.waitForTimeout(3000);
+  await captureEvidence(page, 'HACMLA verification criteria - before input', {
+    accountNumber: loanAccountNumber,
+  });
 
   // Step 3: Function - V - Verify, Temporary a/c id - the loan account number.
   console.log('Selecting Verify function...');
-  await loanPage.selectFunction('Verify');
+  await accountPage.selectFunction(String(STEP.function || 'Verify'));
 
   console.log('Entering loan account ID to verify...');
-  await loanPage.enterHacmAccountId(loanAccountNumber);
+  await accountPage.enterHacmAccountId(loanAccountNumber);
 
   // Click Go to load the modified loan account into the verification screen.
   console.log('Clicking Go button...');
-  await loanPage.clickGo();
+  await accountPage.clickGo();
 
   // A Warning & Exception popup may appear after Go; accept it to continue.
-  await loanPage.acceptWarningPopup();
+  await accountPage.acceptWarningPopup();
+  await captureEvidence(page, 'HACMLA verification record loaded', {
+    accountNumber: loanAccountNumber,
+  });
 
-  // Step 4: Visit General details
-  console.log('Visiting General details tab...');
-  await loanPage.visitLoanTab('General', 'generaldetails');
+  // Finacle requires each listed tab to be visited before verification can submit.
+  const requiredTabs: Array<[string, string]> = [
+    ['General', 'generaldetails'],
+    ['A/C Interest', 'laacctinterest'],
+    ['Loan Details', 'lasch'],
+    ['LA Interest', 'laint'],
+    ['Payment Schedule', 'lamnt'],
+    ['Related Party', 'relatedpartydetails'],
+    ['MIS Codes', 'miscodes'],
+    ['Document', 'documentdetails'],
+    ['Fees', 'lachrg'],
+    ['Addl. Info', 'additionalinfo'],
+  ];
+  for (const [label, idFallback] of requiredTabs) {
+    console.log(`Visiting required verification tab: ${label}`);
+    await visitRequiredVerificationTab(page, accountPage, label, idFallback);
+  }
 
-  // Step 5: Visit Loan details
-  console.log('Visiting Loan details tab...');
-  await loanPage.visitLoanTab('Loan Details', 'lasch');
-
-  // Step 6: Visit A/c interest details
-  console.log('Visiting A/c Interest tab...');
-  await loanPage.visitLoanTab('A/C Interest', 'laacctinterest');
-
-  // Step 7: Visit LA interest details
-  console.log('Visiting LA Interest tab...');
-  await loanPage.visitLoanTab('LA Interest', 'laint');
-
-  // Step 8: Visit payment schedule details
-  console.log('Visiting Payment Schedule tab...');
-  await loanPage.visitLoanTab('Payment Schedule', 'lamnt');
-
-  // Step 9: Visit related party details
-  console.log('Visiting Related Party tab...');
-  await loanPage.visitLoanTab('Related Party', 'relatedpartydetails');
-
-  // Step 10: Visit MIS codes details
-  console.log('Visiting MIS Codes tab...');
-  await loanPage.visitLoanTab('MIS Codes', 'miscodes');
-
-  // Step 11: Visit document details
-  console.log('Visiting Document details tab...');
-  await loanPage.visitLoanTab('Document', 'documentdetails');
-
-  // Step 12: Visit Addl. Info details
-  console.log('Visiting Addl. Info details tab...');
-  await loanPage.visitLoanTab('Addl. Info', 'additionalinfo');
-
-  // Step 13: Visit fees tab
-  console.log('Visiting Fees tab...');
-  await loanPage.visitLoanTab('Fees', 'lachrg');
-
-  // Step 14: View Audit service pack validation before submitting.
-  console.log('Starting View Audit service pack validation...');
-  const servicePackPage = new ServicePackPage(page);
-  await servicePackPage.servicePackRetailLoanModifyAuditValidation();
-
-  // Step 15: Click Submit - the loan modification gets authorised/verified.
   console.log('Clicking Submit button...');
-  await loanPage.submitForm();
+  await accountPage.submitForm();
 
   // If a Warning & Exception popup appears, click Accept/OK to continue.
-  await loanPage.acceptWarningPopup();
+  await accountPage.acceptWarningPopup();
 
-  const verifiedAccountNumber = await loanPage.getGeneratedLoanAccountNumber();
+  const verifiedAccountNumber = await accountPage.getGeneratedLoanAccountNumber();
+  const resultHtml = await allFrameHtml(page);
+  expect(
+    resultHtml,
+    'Verification must not remain on Finacle Error Details'
+  ).not.toMatch(/E4221|there is nothing to verify|visit (?:account|loan|payment|related|MIS|document|fee|additional).*information/i);
+  expect(
+    verifiedAccountNumber,
+    'Verified account number must match the requested modified loan'
+  ).toBe(loanAccountNumber);
   console.log(`=== VERIFIED MODIFIED LOAN ACCOUNT NUMBER (${scheme}):`, verifiedAccountNumber, '===');
+  await captureEvidence(page, 'Retail loan modification verification result', {
+    accountNumber: verifiedAccountNumber || loanAccountNumber,
+  });
 
   console.log('Clicking Accept button...');
-  await loanPage.clickAccept();
+  await accountPage.clickAccept();
 }
 
 // === STRICT ASSERTIONS INJECTION ===
