@@ -499,7 +499,11 @@ export class CrmRetailModificationPage extends CrmModificationBasePage {
   // ---------------------------------------------------------------
   // TC_009: Delete the Mailing address + add a new address
   // ---------------------------------------------------------------
-  async deleteMailingAndAddAddress(): Promise<{ streetName: string; postalCode: string }> {
+  async deleteMailingAndAddAddress(): Promise<{
+    streetName: string;
+    postalCode: string;
+    extras?: Array<{ label: string; expected: string; actual: string }>;
+  }> {
     const editPage = this.editPage;
     const context = this.page.context();
     const addr = this.mod.address;
@@ -711,6 +715,56 @@ export class CrmRetailModificationPage extends CrmModificationBasePage {
     const countryOk = await this.setCountryLookup(addrPage, addrFrame, COUNTRY_VALUE, COUNTRY_CODE);
     console.log(`Address lookups done (state=${STATE_VALUE}, city=${CITY_VALUE}, country ok=${countryOk})`);
 
+    // Optional extras — populated only when the worksheet supplied values
+    // (env vars set by setAddressEnv). Absent env vars keep the previous
+    // fill behavior unchanged. Name-based set: the popup's visible labels do
+    // not all match their field names.
+    const extraResults: Array<{ label: string; expected: string; actual: string }> = [];
+    const fillByName = async (frame: any, label: string, val: string, names: string[]) => {
+      const res = await frame
+        .evaluate((a: { names: string[]; v: string }) => {
+          for (const n of a.names) {
+            const el = document.querySelector(`input[name="${n}"], textarea[name="${n}"]`) as HTMLInputElement | null;
+            if (el) {
+              el.removeAttribute('readonly');
+              el.value = a.v;
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              el.dispatchEvent(new Event('blur', { bubbles: true }));
+              return { found: true, actual: el.value, names: [] as string[] };
+            }
+          }
+          const present = Array.from(document.querySelectorAll('input, textarea, select'))
+            .map((e: any) => `${e.tagName.toLowerCase()}:${e.name || e.id || ''}`)
+            .filter((n: string) => n.length > 5)
+            .slice(0, 200);
+          return { found: false, actual: '', names: present };
+        }, { names, v: val })
+        .catch(() => ({ found: false, actual: '', names: [] as string[] }));
+      const actual = res.found ? res.actual : `NOT FOUND — nearby inputs: ${res.names.join(', ')}`;
+      console.log(`[addr extras] ${label} = "${actual}" (expected "${val}")`);
+      extraResults.push({ label, expected: val, actual });
+    };
+    const extraDefs: Array<[string, string, string[]]> = [
+      ['Building Level', process.env.ADDR_BUILDING || '', ['AccountBO.Address.building_level']],
+      ['Start Date', process.env.ADDR_START || '', ['3_AccountBO.Address.Start_Date', 'AccountBO.Address.Start_Date', 'h_AccountBO.Address.Start_Date']]
+    ];
+    for (const [label, val, names] of extraDefs) {
+      if (!val || !val.trim()) continue;
+      await fillByName(addrFrame, label, val, names);
+    }
+
+    // Swift Address Details (free-format label/lines) — the fields live in a
+    // popup launched from the address LISTING, so they are handled after the
+    // record save below.
+    const swiftDefs = ([
+      ['Address Label', process.env.ADDR_LABEL || '',
+        ['AccountBO.Address.FreeTextLabel', 'pi_AccountBO.Address.FreeTextLabel', 'FreeTextLabel',
+         '3_AccountBO.Address.FreeTextLabel', 'h_AccountBO.Address.FreeTextLabel']],
+      ['Address Line 1', process.env.ADDR_LINE1 || '',
+        ['AccountBO.Address.address_Line1', 'pi_AccountBO.Address.address_Line1', 'address_Line1',
+         '3_AccountBO.Address.address_Line1', 'h_AccountBO.Address.address_Line1', 'AccountBO.Address.addressLine1']]
+    ] as Array<[string, string, string[]]>).filter((d) => !!(d[1] && d[1].trim()));
+
     // Save the address sub-form.
     let addrSaved = false;
     for (const f of addrPage.frames()) {
@@ -728,11 +782,77 @@ export class CrmRetailModificationPage extends CrmModificationBasePage {
     if (addrPopup && !addrPopup.isClosed()) await addrPopup.close().catch(() => {});
     await editPage.waitForTimeout(1000).catch(() => {});
 
+    // Swift Address Details — launched from the address LISTING (the button
+    // sits beside Add/Delete/Copy Address Details, not inside the popup).
+    if (swiftDefs.length) {
+      const swiftPopupPromise = context.waitForEvent('page', { timeout: 12000 }).catch(() => null);
+      const swiftClicked = await addrListFrame
+        .evaluate(() => {
+          const btn = Array.from(
+            document.querySelectorAll('input[type="button"], input[type="submit"], a, button')
+          ).find(
+            (b) =>
+              /swift/i.test((b as HTMLInputElement).value || '') ||
+              /swift/i.test((b.textContent || '').trim()) ||
+              /swift/i.test(b.getAttribute('onclick') || '') ||
+              /swift/i.test(b.getAttribute('name') || '')
+          );
+          if (btn) { (btn as HTMLElement).click(); return true; }
+          return false;
+        })
+        .catch(() => false);
+      let swiftPopup: any = await swiftPopupPromise;
+      if (!swiftPopup || swiftPopup.isClosed()) {
+        await editPage.waitForTimeout(900).catch(() => {});
+        swiftPopup = context.pages().find((p) => !p.isClosed() && /swift/i.test(p.url())) || null;
+      }
+      console.log(`[addr extras] Swift Address Details opened = ${swiftClicked && !!swiftPopup}`);
+      let swiftHandled = false;
+      if (swiftClicked && swiftPopup && !swiftPopup.isClosed()) {
+        swiftPopup.on('dialog', async (d: any) => { await d.accept().catch(() => {}); });
+        await swiftPopup.waitForLoadState('domcontentloaded').catch(() => {});
+        await swiftPopup.waitForTimeout(900).catch(() => {});
+        const swiftFrame = (await this.findPopupFormFrame(swiftPopup)) || swiftPopup.mainFrame();
+        for (const [label, val, names] of swiftDefs) {
+          await fillByName(swiftFrame, label, val, names);
+        }
+        let swiftSaved = false;
+        for (const f of swiftPopup.frames()) {
+          const sBtn = f
+            .locator('input[type="button"][value="Save"], input[type="submit"][value="Save"], input[value="Save"], button:has-text("Save")')
+            .first();
+          if (await sBtn.isVisible().catch(() => false)) {
+            await sBtn.click({ timeout: 6000 }).catch(() => {});
+            swiftSaved = true;
+            break;
+          }
+        }
+        console.log(`[addr extras] Swift popup saved = ${swiftSaved}`);
+        await swiftPopup.waitForTimeout(800).catch(() => {});
+        if (!swiftPopup.isClosed()) await swiftPopup.close().catch(() => {});
+        swiftHandled = true;
+      } else if (swiftClicked) {
+        // No new window — the swift form may render as an overlay frame.
+        const overlay = await this.findFrameByText(editPage, /swift|line\s*1|free\s*text/i, 4000).catch(() => null);
+        if (overlay) {
+          for (const [label, val, names] of swiftDefs) {
+            await fillByName(overlay, label, val, names);
+          }
+          swiftHandled = true;
+        }
+      }
+      if (!swiftHandled) {
+        for (const [label, val] of swiftDefs) {
+          extraResults.push({ label, expected: val, actual: 'Swift Address Details popup did not open' });
+        }
+      }
+    }
+
     console.log(
       `✓ Mailing deleted + new address added (Type=${ADDR_TYPE}, Street=${STREET_NAME}, Postal=${POSTAL_CODE}, ` +
         `State=${STATE_VALUE}, City=${CITY_VALUE}, Country=${COUNTRY_VALUE})`
     );
-    return { streetName, postalCode: pc };
+    return { streetName, postalCode: pc, extras: extraResults };
   }
 
   // Open a Finacle "Location" lookup popup (STATE/CITY), search the value, and
@@ -1635,5 +1755,493 @@ export class CrmRetailModificationPage extends CrmModificationBasePage {
     const recordShown = gridText.includes(cifId) || (lastNameRe !== null && lastNameRe.test(gridText));
     console.log(`✓ Record (CIF ${cifId}) displayed in grid after submission = ${recordShown}`);
     return recordShown;
+  }
+
+  // =====================================================================
+  // Generic multi-tab support (additive — no existing methods changed)
+  // =====================================================================
+
+  /**
+   * Navigate to a main tab inside the open edit window by its visible label.
+   * Returns false when the tab is not present (caller decides how to report it).
+   */
+  async navigateMainTab(name: string): Promise<boolean> {
+    const page = this.editPage || this.page;
+    if (!page || page.isClosed()) return false;
+    const ok = await this.clickTabByText(page, name);
+    if (ok) await page.waitForTimeout(1500).catch(() => {});
+    console.log(`[generic] navigateMainTab "${name}" = ${ok}`);
+    return ok;
+  }
+
+  /**
+   * Enumerate the clickable sub-tab labels currently visible inside the edit
+   * window. Used so callers can visit every sub-tab for evidence, even ones
+   * with no data to modify. Action-like labels (Submit, Delete, ...) are
+   * filtered out so traversal never triggers a mutation.
+   */
+  async listSubTabs(): Promise<string[]> {
+    const page = this.editPage || this.page;
+    if (!page || page.isClosed()) return [];
+    const labels = new Set<string>();
+    const blacklist = /submit|save|delete|add\b|reset|cancel|search|\bgo\b|back|logout|\bok\b|\bnew\b|select|edit\b|print|export|close|verify|audit|confirm|clear|help/i;
+    for (const f of page.frames()) {
+      const items = await f.evaluate(() => {
+        const strict: string[] = [];
+        const loose: string[] = [];
+        const els = Array.from(document.querySelectorAll('a, td, span, div')) as HTMLElement[];
+        for (const el of els) {
+          if (el.children.length > 2) continue;
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length > 40) continue;
+          // Exclude data values that happen to be clickable (record-grid links:
+          // phone numbers, e-mail addresses, ids, dates) — they are not tabs.
+          if (/^[+\d()\-./\\x\s]{4,}$/.test(txt) || /@/.test(txt)) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          const hasHandler = !!(el.getAttribute('onclick') || (el as HTMLAnchorElement).href ||
+            el.getAttribute('role') === 'tab' || /tab|menu|node|tree|nav/i.test(el.className || ''));
+          if (!hasHandler) continue;
+          const inNav = !!(el.closest('[class*="tab" i], [id*="tab" i], [class*="menu" i], [id*="menu" i], [class*="tree" i], [id*="tree" i], [class*="nav" i], [id*="nav" i]'));
+          (inNav ? strict : loose).push(txt);
+        }
+        return strict.length ? strict : loose;
+      }).catch(() => [] as string[]);
+      for (const t of items) if (!blacklist.test(t)) labels.add(t);
+    }
+    return Array.from(labels);
+  }
+
+  /**
+   * Open an edit window for the named Edit-submenu leaf (e.g. "Demographic").
+   * Mirrors openGeneralDetailsEdit's mechanics — select the result row, right-
+   * click the CIF link, fire the leaf whose onclick contains EditAccount — but
+   * accepts any edit form that appears (popup window preferred, else a frame
+   * with AccountBO.* controls). Returns false when the leaf is not present;
+   * the available leaf labels are logged so callers can report them.
+   */
+  async openEditTab(cifId: string, menuLabel: string): Promise<boolean> {
+    const page = this.page;
+    const norm = (s: string) => (s || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const want = norm(menuLabel);
+    let leavesLogged = false;
+
+    const fireLeaf = async (): Promise<boolean> => {
+      for (const f of page.frames()) {
+        const res = await f
+          .evaluate((args: { want: string }) => {
+            const norml = (s: string) => (s || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+            const all = Array.from(document.querySelectorAll('a, td, span, div, li')) as HTMLElement[];
+            const editItem = all.find(
+              (e) => /^\s*Edit\s*$/i.test(e.textContent || '') && /ShowSubMenu/i.test(e.getAttribute('onmouseover') || '')
+            );
+            if (editItem) {
+              const om = editItem.getAttribute('onmouseover') || '';
+              try {
+                // eslint-disable-next-line no-new-func
+                new Function(om).call(editItem);
+              } catch {
+                editItem.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+              }
+            }
+            const leaves = all.filter((e) => /EditAccount/i.test(e.getAttribute('onclick') || ''));
+            let leaf = leaves.find((e) => norml(e.textContent) === args.want) ||
+              leaves.find((e) => norml(e.textContent).includes(args.want) || args.want.includes(norml(e.textContent)));
+            if (!leaf) {
+              // Corporate flyout menus don't use the EditAccount onclick
+              // signature — fall back to a visible element whose text is
+              // exactly the wanted leaf label.
+              const cands = all.filter((e) => {
+                const r = e.getBoundingClientRect();
+                return norml(e.textContent) === args.want && r.width > 0 && r.height > 0 &&
+                  (e.tagName === 'A' || e.tagName === 'TD' || e.tagName === 'DIV' || e.tagName === 'LI' || e.tagName === 'SPAN');
+              });
+              leaf = cands[cands.length - 1] as any;
+            }
+            if (!leaf) {
+              return { ok: false, clicked: '', available: leaves.map((e) => (e.textContent || '').trim()) };
+            }
+            leaf.click();
+            return { ok: true, clicked: (leaf.textContent || '').trim(), available: [] };
+          }, { want })
+          .catch(() => null);
+        if (res && res.ok) {
+          console.log(`[generic] Edit leaf "${res.clicked}" fired in ${f.url().slice(-45)}`);
+          return true;
+        }
+        if (res && res.available && res.available.length && !leavesLogged) {
+          leavesLogged = true;
+          console.log(`[generic] "${menuLabel}" not among Edit leaves: ${res.available.join(' | ')}`);
+        }
+      }
+      return false;
+    };
+
+    // Any frame holding AccountBO.* controls is an entity edit form.
+    const findEditForm = async (ms: number): Promise<{ frame: Frame; page: Page } | null> => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        for (const p of page.context().pages().filter((pp) => !pp.isClosed())) {
+          for (const f of p.frames()) {
+            let has = false;
+            try {
+              has = (await f.locator('input[name*="AccountBO" i], select[name*="AccountBO" i]').count()) > 0;
+            } catch {
+              continue;
+            }
+            if (has) return { frame: f, page: p };
+          }
+        }
+        await page.waitForTimeout(1000).catch(() => {});
+      }
+      return null;
+    };
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      console.log(`[generic] open "${menuLabel}" attempt ${attempt}/2...`);
+      this.lastDialogMessage = '';
+      if (attempt > 1) {
+        await this.searchCif(cifId).catch(() => {});
+        await page.waitForTimeout(1000).catch(() => {});
+      }
+      await this.resultFrame!
+        .evaluate((cif) => {
+          const rows = Array.from(document.querySelectorAll('tr')).filter((r) => /callme\(/i.test(r.getAttribute('onclick') || ''));
+          const target = rows.find((r) => (r.textContent || '').includes(cif)) || rows[0];
+          if (!target) return;
+          const oc = target.getAttribute('onclick') || '';
+          try {
+            // eslint-disable-next-line no-new-func
+            new Function(oc).call(target);
+          } catch {
+            (target as HTMLElement).click();
+          }
+        }, cifId)
+        .catch(() => '');
+      await page.waitForTimeout(500).catch(() => {});
+
+      const cifLink = this.resultFrame!.locator(`a:has-text("${cifId}")`).first();
+      await cifLink.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+      await cifLink.click({ button: 'right', timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(900).catch(() => {});
+
+      const popupPromise = page.context().waitForEvent('page', { timeout: 12000 }).catch(() => null);
+      let fired = await fireLeaf();
+      if (!fired) {
+        // Corporate result grids raise the context menu from the data row /
+        // text cell rather than the CIF link.
+        const textCell = this.resultFrame!
+          .locator(`tr:has-text("${cifId}") td:not(:has(a)):not(:has(img)):not(:has(input))`)
+          .filter({ hasText: /[A-Za-z0-9]/ })
+          .first();
+        if (await textCell.isVisible().catch(() => false)) {
+          await textCell.click({ button: 'right', timeout: 5000 }).catch(() => {});
+        } else {
+          await this.resultFrame!.locator(`tr:has-text("${cifId}")`).first().click({ button: 'right', timeout: 5000 }).catch(() => {});
+        }
+        await page.waitForTimeout(900).catch(() => {});
+        fired = await fireLeaf();
+      }
+      if (!fired) return false;
+      const popup = await popupPromise;
+      if (popup) await popup.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(1200).catch(() => {});
+
+      if (/under\s*verification/i.test(this.lastDialogMessage)) {
+        throw new Error(
+          `CIF ${cifId} is UNDER VERIFICATION (a prior modification is pending checker approval), so the maker ` +
+            `cannot edit it. Approve/reject via the checker flow or use a CIF not pending verification. ` +
+            `Dialog seen: "${this.lastDialogMessage}".`
+        );
+      }
+
+      if (popup && !popup.isClosed()) {
+        this.editPage = popup;
+      } else {
+        const found = await findEditForm(12000);
+        if (found) {
+          this.editPage = found.page;
+        } else {
+          console.log(`[generic] attempt ${attempt} — "${menuLabel}" form not loaded (lastDialog="${this.lastDialogMessage}").`);
+          continue;
+        }
+      }
+      const ff = await findEditForm(8000);
+      if (ff) this.formFrame = ff.frame;
+      console.log(`✓ Edit window opened for "${menuLabel}"`);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Locate a visible control associated with a field label in the current view
+   * (edit window frames). Returns the frame plus control metadata, or null.
+   */
+  private async findFieldByLabel(label: string): Promise<{
+    frame: Frame; name: string; tag: string; type: string; readonly: boolean; hasLov: boolean;
+  } | null> {
+    const page = this.editPage || this.page;
+    if (!page || page.isClosed()) return null;
+    for (const f of page.frames()) {
+      const hit = await f.evaluate((lab: string) => {
+        // Normalized comparison: strips punctuation/spacing and treats '%'
+        // like the 'Pcnt'/'Percent' suffix used in technical column names.
+        const norm = (s: string) => (s || '').replace(/%/g, 'pcnt').replace(/[^a-z0-9]/gi, '').toLowerCase();
+        const wanted = norm(lab);
+        const cells = Array.from(document.querySelectorAll('td, label, span, th')) as HTMLElement[];
+        for (const cell of cells) {
+          if (norm(cell.textContent || '') !== wanted) continue;
+          const row = cell.closest('tr');
+          const scopes: (Element | null)[] = [cell, cell.nextElementSibling, row];
+          for (const scope of scopes) {
+            if (!scope) continue;
+            const ctrls = Array.from(scope.querySelectorAll('input:not([type="hidden"]), select, textarea')) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[];
+            const ctl = ctrls.find(c => !['button', 'submit', 'image'].includes((c as HTMLInputElement).type || ''));
+            if (!ctl) continue;
+            const lovIcon = row && Array.from(row.querySelectorAll('img[onclick], input[type="button"], a[onclick], input[type="image"], img[src]'))
+              .some(b => /lov|lookup|category|search|btn|list|refcode|icon/i.test(
+                ((b as HTMLElement).getAttribute('onclick') || '') + ' ' +
+                (b.getAttribute('name') || '') + ' ' + (b.getAttribute('src') || '') + ' ' + (b.getAttribute('alt') || '')
+              ));
+            return {
+              name: ctl.getAttribute('name') || '',
+              tag: ctl.tagName,
+              type: (ctl as HTMLInputElement).type || '',
+              readonly: (ctl as HTMLInputElement).readOnly || (ctl as HTMLInputElement).disabled,
+              hasLov: !!lovIcon
+            };
+          }
+        }
+        return null;
+      }, label).catch(() => null);
+      if (hit) return { frame: f, name: hit.name, tag: hit.tag, type: hit.type, readonly: hit.readonly, hasLov: hit.hasLov };
+    }
+    return null;
+  }
+
+  /**
+   * Fill the supplied fields on the currently displayed sub-tab. Each field is
+   * located by its visible label; blanks are skipped, missing labels return
+   * 'not found' (so the caller can try the next sub-tab), and genuine set
+   * failures are reported per field — nothing throws so callers can collect
+   * all failures before failing the test.
+   */
+  async fillSubTabFields(
+    fields: Array<{ label: string; value: string; aliases?: string[]; hint?: 'text' | 'select' | 'date' | 'lookup' | 'checkbox' | 'radio' }>
+  ): Promise<Array<{ label: string; ok: boolean; detail: string }>> {
+    const results: Array<{ label: string; ok: boolean; detail: string }> = [];
+    for (const field of fields) {
+      const val = String(field.value || '').trim();
+      if (!val) { results.push({ label: field.label, ok: true, detail: 'skipped (blank)' }); continue; }
+      // Try the primary label, then any provided alias labels (technical
+      // column names often differ from the app's display labels).
+      let found: Awaited<ReturnType<CrmRetailModificationPage['findFieldByLabel']>> = null;
+      let matchedLabel = field.label;
+      for (const cand of [field.label, ...(field.aliases || [])]) {
+        found = await this.findFieldByLabel(cand);
+        if (found) { matchedLabel = cand; break; }
+      }
+      if (!found) { results.push({ label: field.label, ok: false, detail: 'not found' }); continue; }
+      const { frame, name, tag, type, readonly, hasLov } = found;
+      if (readonly) { results.push({ label: field.label, ok: false, detail: 'read-only' }); continue; }
+      if (!name) { results.push({ label: field.label, ok: false, detail: 'control has no name' }); continue; }
+
+      let ok = false;
+      if (type === 'checkbox' || type === 'radio' || field.hint === 'checkbox' || field.hint === 'radio') {
+        ok = await frame.evaluate((args: { name: string; val: string; radio: boolean }) => {
+          const els = Array.from(document.querySelectorAll(`input[name="${args.name}"]`)) as HTMLInputElement[];
+          if (!els.length) return false;
+          const truthy = /^(y|yes|true|1|checked|x|on)$/i.test(args.val);
+          if (args.radio) {
+            const target = els.find(e => e.value.toUpperCase() === args.val.toUpperCase()) || els[0];
+            target.checked = true;
+            target.dispatchEvent(new Event('change', { bubbles: true }));
+          } else {
+            els[0].checked = truthy;
+            els[0].dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return true;
+        }, { name, val, radio: type === 'radio' || field.hint === 'radio' }).catch(() => false);
+      } else {
+        if (hasLov || field.hint === 'lookup') {
+          ok = await this.setLovByFieldName(frame, name, val, field.label);
+        }
+        // setLovCodeAndDisplay covers text inputs, selects (option match by
+        // value or display text), textareas and the Cat_/hidden companions.
+        if (!ok) ok = await this.setLovCodeAndDisplay(frame, name, val, val, field.label);
+      }
+      if (ok) {
+        // Read back the applied value so the report shows what is actually on
+        // the form, not just that a set attempt ran.
+        const readBack = await frame
+          .evaluate((nm: string) => {
+            const el = document.querySelector(`input[name="${nm}"], select[name="${nm}"], textarea[name="${nm}"]`) as any;
+            if (!el) return '';
+            if (el.tagName === 'SELECT') return el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : el.value;
+            if (el.type === 'checkbox' || el.type === 'radio') return el.checked ? 'checked' : 'unchecked';
+            return el.value;
+          }, name)
+          .catch(() => '');
+        results.push({ label: field.label, ok, detail: `set (${matchedLabel}=${readBack || val})` });
+      } else {
+        results.push({ label: field.label, ok, detail: 'could not set value' });
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Modify one currency record on the Currency sub-tab of the open edit
+   * window: edit the row matching rec.ccy through its "..." control, or open
+   * "Add CCY" when no such row exists. Only provided values are written —
+   * blank record fields leave the existing record untouched. Per-field
+   * results are returned for collect-all failure reporting.
+   */
+  async modifyCurrencyRecord(rec: {
+    ccy?: string;
+    creditDiscountPcnt?: string;
+    debitDiscountPcnt?: string;
+    withholdingTaxPcnt?: string;
+    withholdingTaxFloorLimit?: string;
+    preferentialExpiryDate?: string;
+  }): Promise<Array<{ label: string; ok: boolean; detail: string }>> {
+    const page = this.editPage || this.page;
+    const results: Array<{ label: string; ok: boolean; detail: string }> = [];
+    const fail = (label: string, detail: string) => { results.push({ label, ok: false, detail }); };
+    if (!page || page.isClosed()) { fail('currency', 'edit window not open'); return results; }
+
+    const tabOk = await this.clickTabByText(page, 'Currency');
+    await page.waitForTimeout(1500).catch(() => {});
+    if (!tabOk) { fail('Currency tab', 'sub-tab not found'); return results; }
+
+    // Row edit ("..." control on the matching CCY row) or "Add CCY".
+    let popup: Page | null = null;
+    const context = page.context();
+    const pagesBefore = new Set(context.pages().filter((p) => !p.isClosed()));
+    const popupPromise = context.waitForEvent('page', { timeout: 15000 }).catch(() => null);
+    let action: 'edit' | 'add' | null = null;
+    for (const f of page.frames()) {
+      action = await f.evaluate((ccy: string) => {
+        const want = (ccy || '').trim().toUpperCase();
+        const rows = Array.from(document.querySelectorAll('tr'));
+        if (want) {
+          const row = rows.find((r) => {
+            const cells = Array.from(r.querySelectorAll('td')).map((t) => (t.textContent || '').trim().toUpperCase());
+            return cells.some((c) => c === want) && /dbFloat|strText|\.\.\./i.test(r.innerHTML);
+          });
+          if (row) {
+            const btn = row.querySelector('input[type="button"], input[type="image"], img[onclick], a[onclick]') as HTMLElement | null;
+            if (btn) { btn.click(); return 'edit'; }
+          }
+        }
+        const addBtn = Array.from(document.querySelectorAll('input[type="button"], input[type="submit"], a, button'))
+          .find((b) => /Add\s*CCY/i.test(((b as HTMLInputElement).value || (b as HTMLElement).textContent || '').trim())) as HTMLElement | undefined;
+        if (addBtn) { addBtn.click(); return 'add'; }
+        return null;
+      }, rec.ccy || '').catch(() => null);
+      if (action) break;
+    }
+    popup = await popupPromise;
+    if (!popup || popup.isClosed()) {
+      const fresh = context.pages().filter((p) => !pagesBefore.has(p) && !p.isClosed());
+      popup = fresh.length ? fresh[fresh.length - 1] : null;
+    }
+    if (!popup || popup.isClosed()) {
+      fail('currency record', action ? 'record popup did not open' : 'no matching row edit control or Add CCY button found');
+      return results;
+    }
+    await popup.waitForLoadState('domcontentloaded').catch(() => {});
+    await popup.waitForTimeout(1500).catch(() => {});
+    const target = (await this.findPopupFormFrame(popup)) || popup.mainFrame();
+    console.log(`[currency] record popup opened (action=${action}, ccy=${rec.ccy})`);
+
+    const setCcy = async (name: string, label: string, val: string | undefined) => {
+      const v = String(val || '').trim();
+      if (!v) return;
+      const res = await target.evaluate((a: { n: string; v: string }) => {
+        const el = document.querySelector(`input[name="${a.n}"]`) as HTMLInputElement | null;
+        if (!el) return { found: false, actual: '' };
+        el.removeAttribute('readonly');
+        el.value = a.v;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        return { found: true, actual: el.value };
+      }, { n: name, v }).catch(() => ({ found: false, actual: '' }));
+      results.push({ label, ok: res.found, detail: res.found ? `set=${res.actual}` : 'control not found in record popup' });
+    };
+
+    if (action === 'add') {
+      // New record needs the CCY code + display pair.
+      const codeSet = await target.evaluate((a: { c: string; d: string; v: string }) => {
+        const ce = document.querySelector(`input[name="${a.c}"]`) as HTMLInputElement | null;
+        const de = document.querySelector(`input[name="${a.d}"]`) as HTMLInputElement | null;
+        if (!ce && !de) return false;
+        for (const el of [ce, de]) {
+          if (!el) continue;
+          el.removeAttribute('readonly');
+          el.value = a.v;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return true;
+      }, { c: 'PsychographicBO.MiscellaneousInfo.strText10', d: 'Cat_PsychographicBO.MiscellaneousInfo.strText10', v: rec.ccy || '' }).catch(() => false);
+      results.push({ label: 'ccy', ok: codeSet, detail: codeSet ? `set=${rec.ccy}` : 'CCY code control not found' });
+    }
+    await setCcy('3_PsychographicBO.MiscellaneousInfo.dbFloat1', 'creditDiscountPcnt', rec.creditDiscountPcnt);
+    await setCcy('3_PsychographicBO.MiscellaneousInfo.dbFloat2', 'debitDiscountPcnt', rec.debitDiscountPcnt);
+    await setCcy('3_PsychographicBO.MiscellaneousInfo.dbFloat3', 'withholdingTaxPcnt', rec.withholdingTaxPcnt);
+    await setCcy('3_PsychographicBO.MiscellaneousInfo.dbFloat4', 'withholdingTaxFloorLimit', rec.withholdingTaxFloorLimit);
+    await setCcy('3_PsychographicBO.MiscellaneousInfo.dtDate1', 'preferentialExpiryDate', rec.preferentialExpiryDate);
+
+    if (results.some((r) => !r.ok)) {
+      await popup.close().catch(() => {});
+      return results;
+    }
+    const saved = await this.saveCurrentSection(target, 'Save') ||
+      await this.saveCurrentSection(target, 'Submit') ||
+      await this.saveCurrentSection(target, 'OK');
+    results.push({ label: 'currency save', ok: !!saved, detail: saved ? 'record saved' : 'save control not found' });
+    await page.waitForTimeout(1000).catch(() => {});
+    if (!popup.isClosed()) await popup.close().catch(() => {});
+    return results;
+  }
+
+  /**
+   * Add one credit-card record in the Other Bank edit window: click the
+   * "Add Credit" control, fill the record popup via the existing
+   * fillCreditCardRecord helper and save it. Returns false when the add
+   * control or popup cannot be reached — the caller reports it.
+   */
+  async addCreditCardRecord(rec: {
+    franchise?: string;
+    bankName?: string;
+    cardType?: string;
+    creditCardNo?: string;
+    bankRelationType?: string;
+  }): Promise<boolean> {
+    const page = this.editPage || this.page;
+    if (!page || page.isClosed()) return false;
+    const data = { ...rec };
+    if (!data.bankRelationType) delete data.bankRelationType;
+    for (const f of page.frames()) {
+      for (const sel of [
+        'input[type="button"][value*="Add Credit" i]',
+        'input[type="submit"][value*="Add Credit" i]',
+        'input[value*="Add Credit" i]',
+        'button:has-text("Add Credit")',
+        'a:has-text("Add Credit")',
+        'input[type="button"][value*="Credit Card" i]',
+        'input[value*="Credit Card" i]'
+      ]) {
+        const b = f.locator(sel).first();
+        if (await b.isVisible({ timeout: 2000 }).catch(() => false)) {
+          const done = await this.clickAddAndFillInPopupOrFrame(b, f, 'creditCardData', data, {});
+          console.log(`[credit card] record add = ${done}`);
+          return done;
+        }
+      }
+    }
+    console.log('Add Credit button not found in the Other Bank edit window');
+    return false;
   }
 }
