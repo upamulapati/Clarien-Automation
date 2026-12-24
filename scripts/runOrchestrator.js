@@ -19,48 +19,28 @@ const {
 
 const { resolve: resolveCrmStep } = require('./crmDataResolver');
 const { resolve: resolveFlowData } = require('./flowDataResolver');
+const {
+  ExcelExecutionResults,
+  acquireFileLock,
+  getExcelArgument,
+  resolveAndValidateExcel
+} = require('./excelExecutionResults');
 
 const cwd = path.resolve(__dirname, '..');
 const approvedDataDir = path.resolve(cwd, 'data');
 
 function showUsage() {
   console.error('Usage:');
-  console.error('  node scripts/runOrchestrator.js <flowName> <excelFileName> [--dry-run]');
-}
-
-function resolveAndValidateExcel(fileName, approvedDir) {
-  if (!fileName || typeof fileName !== 'string') {
-    throw new Error('Excel file name is required.');
-  }
-  let resolved;
-  if (path.isAbsolute(fileName)) {
-    resolved = path.resolve(fileName);
-  } else {
-    if (fileName.includes('..') || /[\\/]/.test(fileName)) {
-      throw new Error(`Invalid Excel file name: "${fileName}". It cannot contain ".." or path separators.`);
-    }
-    resolved = path.resolve(approvedDir, fileName);
-  }
-  const rel = path.relative(approvedDir, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('Path traversal detected. The Excel file must be inside the approved test-data directory.');
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  if (ext !== '.xlsx' && ext !== '.xls') {
-    throw new Error(`Unsupported Excel extension "${ext}". Only .xlsx or .xls files are accepted.`);
-  }
-  if (!fs.existsSync(resolved)) {
-    throw new Error(`Excel file not found: ${resolved}`);
-  }
-  return resolved;
+  console.error('  node scripts/runOrchestrator.js <flowName> [--dry-run] [excelPath]');
 }
 
 const rawArgs = process.argv.slice(2);
 const DRY_RUN = rawArgs.includes('--dry-run') || process.env.DRY_RUN === '1';
 const DRY_FAIL_INSTANCES = (process.env.DRY_FAIL_INSTANCES || '').split(/[,\s;|]+/).filter(Boolean).map(String);
-const positionalArgs = rawArgs.filter(a => a !== '--dry-run');
+const positionalArgs = rawArgs.filter(a => !a.startsWith('--'));
 const suiteName = positionalArgs[0];
-const excelFileName = positionalArgs[1] || process.env.TEST_DATA_EXCEL_PATH || process.env.FLOW_CONFIG_EXCEL || 'test-data.xlsx';
+const commandExcelPath = getExcelArgument(rawArgs);
+const excelFileName = commandExcelPath || process.env.TEST_DATA_EXCEL_PATH || process.env.FLOW_CONFIG_EXCEL || 'test-data.xlsx';
 
 if (!suiteName || suiteName.startsWith('--')) {
   console.error('Error: Flow name is required.');
@@ -70,7 +50,7 @@ if (!suiteName || suiteName.startsWith('--')) {
 
 let resolvedExcelPath;
 try {
-  resolvedExcelPath = resolveAndValidateExcel(excelFileName, approvedDataDir);
+  resolvedExcelPath = resolveAndValidateExcel(excelFileName, cwd, approvedDataDir);
 } catch (e) {
   console.error(`Error: ${e.message}`);
   showUsage();
@@ -407,11 +387,16 @@ function determineInstanceResults(spec, activeInstances, sinceTime, outputKey = 
   for (const { result } of raw) {
     let inst = getInstanceFromResult(result);
     if (!inst || !allureResults.hasOwnProperty(inst)) {
-      // Fallback: if exactly one instance lacks a mapping, assign the unlabeled result to it.
+      // A single-instance spec can contain multiple tests (for example create
+      // and approve). Every unlabeled result belongs to that one instance.
+      if (!inst && activeInstances.length === 1) {
+        inst = activeInstances[0];
+      }
+      // Otherwise, map an unlabeled result only when one instance is unassigned.
       const unassigned = activeInstances.filter(i => !allureResults[i]);
       if (!inst && unassigned.length === 1) {
         inst = unassigned[0];
-      } else {
+      } else if (!inst || !allureResults.hasOwnProperty(inst)) {
         continue;
       }
     }
@@ -421,12 +406,38 @@ function determineInstanceResults(spec, activeInstances, sinceTime, outputKey = 
     const stop = result.stop || start;
     const errorMessage = result.statusDetails?.message || result.statusDetails?.trace || '';
 
-    allureResults[inst] = {
+    const current = allureResults[inst];
+    const next = {
       status: status === 'passed' ? 'passed' : (status === 'skipped' ? 'skipped' : 'failed'),
       error: status === 'passed' ? null : errorMessage,
       startTime: start ? new Date(start).toISOString() : null,
       endTime: stop ? new Date(stop).toISOString() : null,
       durationMs: stop - start
+    };
+
+    if (!current) {
+      allureResults[inst] = next;
+      continue;
+    }
+
+    const priority = { passed: 1, skipped: 2, failed: 3 };
+    const combinedStatus = priority[next.status] > priority[current.status]
+      ? next.status
+      : current.status;
+    const combinedStart = Math.min(
+      ...[current.startTime, next.startTime].filter(Boolean).map(value => new Date(value).getTime())
+    );
+    const combinedEnd = Math.max(
+      ...[current.endTime, next.endTime].filter(Boolean).map(value => new Date(value).getTime())
+    );
+    allureResults[inst] = {
+      status: combinedStatus,
+      error: combinedStatus === 'passed' ? null : (next.error || current.error),
+      startTime: Number.isFinite(combinedStart) ? new Date(combinedStart).toISOString() : null,
+      endTime: Number.isFinite(combinedEnd) ? new Date(combinedEnd).toISOString() : null,
+      durationMs: Number.isFinite(combinedStart) && Number.isFinite(combinedEnd)
+        ? combinedEnd - combinedStart
+        : current.durationMs + next.durationMs
     };
   }
 
@@ -612,7 +623,7 @@ function writeLastRunManifest(run, allResultFiles) {
   fs.writeFileSync(path.join(REPORTS_DIR, '.last-run.json'), JSON.stringify(manifest, null, 2), 'utf8');
 }
 
-function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, excelPath) {
+function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, excelPath, excelResults) {
   const requestedInstances = stepInstances.slice();
   let activeInstances = requestedInstances.slice();
   const stepStart = Date.now();
@@ -676,6 +687,7 @@ function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, 
       instanceResults: skippedResults
     };
     addStepResults(run.runId, stepResult, skippedResults, requestedInstances);
+    excelResults?.completeStep(step, stepResult, requestedInstances, readSharedState());
     const newFlowState = {
       activeInstances: requestedInstances,
       successfulInstances: [],
@@ -692,6 +704,7 @@ function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, 
 
   childEnv.INSTANCE = activeInstances.length === 1 ? activeInstances[0] : '';
   childEnv.INSTANCES = activeInstances.join(',');
+  excelResults?.beginStep(step, activeInstances);
 
   // Clean stale Allure results for this spec so only current run results are parsed.
   const beforeFiles = new Set(getAllureResultFiles());
@@ -792,6 +805,7 @@ function runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, 
   };
 
   addStepResults(run.runId, stepResult, instanceResults, activeInstances);
+  excelResults?.completeStep(step, stepResult, requestedInstances, readSharedState());
   setFlowInstances(suiteName, activeInstances, successfulInstances, newFlowState.instanceOutputs);
 
   return { stepResult, newFlowState };
@@ -813,9 +827,19 @@ function cleanReports() {
   }
 }
 
+let excelResults = null;
+let releaseExecutionLock = null;
+
 function main() {
   const executionId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const startTimestamp = new Date().toISOString();
+
+  // Runtime state and report paths are shared by the existing framework. A
+  // process-wide lock prevents parallel runs from corrupting each other's data.
+  releaseExecutionLock = acquireFileLock(
+    path.resolve(cwd, 'data', '.orchestrator.lock'),
+    'Clarien automation execution'
+  );
 
   console.log(`[runOrchestrator] Flow name: ${suiteName}`);
   console.log(`[runOrchestrator] Excel file name: ${excelFileName}`);
@@ -829,8 +853,15 @@ function main() {
   const steps = getFlowSteps(config, suiteName);
 
   if (steps.length === 0) {
-    console.error(`[runOrchestrator] No enabled steps found for flow "${suiteName}" in ${resolvedExcelPath}`);
-    process.exit(1);
+    throw new Error(`No enabled steps found for flow "${suiteName}" in ${resolvedExcelPath}`);
+  }
+
+  if (DRY_RUN) {
+    console.log('[runOrchestrator] DRY RUN - Excel execution-result updates are disabled.');
+  } else {
+    excelResults = new ExcelExecutionResults(resolvedExcelPath, suiteName, steps);
+    excelResults.initialize();
+    console.log('[runOrchestrator] Initialized execution-result columns in the selected Excel file.');
   }
 
   // Reset transaction state in shared state so each orchestrated run starts fresh.
@@ -904,7 +935,17 @@ function main() {
       SUITE_NAME: suiteName,
       TEST_DATA_EXCEL_PATH: resolvedExcelPath
     };
-    const { stepResult, newFlowState } = runSpec(file, childEnv, run, step, stepInstances, flowState, workbook, resolvedExcelPath);
+    const { stepResult, newFlowState } = runSpec(
+      file,
+      childEnv,
+      run,
+      step,
+      stepInstances,
+      flowState,
+      workbook,
+      resolvedExcelPath,
+      excelResults
+    );
     flowState = newFlowState;
     previousRequestedInstances = requestedInstances.slice();
 
@@ -932,6 +973,7 @@ function main() {
     flowState.activeInstances = flowState.successfulInstances.slice();
   }
 
+  excelResults?.finalize();
   finalizeRun(run.runId);
 
   // Collect all Allure result file names referenced by this run.
@@ -962,4 +1004,19 @@ function main() {
   console.log(`  Last run manifest: ${path.join(REPORTS_DIR, '.last-run.json')}`);
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(`[runOrchestrator] Execution failed: ${error.message}`);
+  if (excelResults) {
+    try {
+      excelResults.failInProgress();
+    } catch (excelError) {
+      console.error(`[runOrchestrator] Could not write final Excel failure status: ${excelError.message}`);
+    }
+  }
+  process.exitCode = 1;
+} finally {
+  excelResults?.release();
+  if (releaseExecutionLock) releaseExecutionLock();
+}
