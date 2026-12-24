@@ -4,6 +4,13 @@ import { captureEvidence } from '../../helpers/evidence';
 import { CrmBasePage } from './crmBasePage';
 import { HomePage } from '../HomePages/HomePage';
 
+export interface SuspendOperationFormData {
+  attachNotes: string;
+  validTill: string;
+  selectedReasons: string[];
+  undoRemarks: string;
+}
+
 export class CrmSuspendPage extends CrmBasePage {
   constructor(page: Page, config: AppConfig, lastDialogMessages: string[]) {
     super(page, config, lastDialogMessages);
@@ -11,8 +18,10 @@ export class CrmSuspendPage extends CrmBasePage {
 
   async selectCrmWithAdmin(): Promise<void> {
     console.log('=== Step 1: Select CRM with Admin login ===');
+    await captureEvidence(this.page, '01 BEFORE CRM solution selection');
     const homePage = new HomePage(this.page);
     await homePage.selectCRM({ useAdmin: true });
+    await captureEvidence(this.page, '02 AFTER CRM selection - BEFORE suspend screen navigation');
   }
 
   async waitForCrmLoad(): Promise<void> {
@@ -23,7 +32,6 @@ export class CrmSuspendPage extends CrmBasePage {
 
   async navigateToSuspendForm(screenId: string, menuFrameName?: string): Promise<void> {
     console.log('=== Step 3: Navigate to Operations > Suspend/Undo Suspension ===');
-    await this.takeScreenshot('Before Navigate to Suspend Form');
     const fm = this.page.frame({ name: 'Functionmain' });
     if (fm) {
       await fm.evaluate((sid: string) => document.getElementById(sid)?.click(), screenId);
@@ -97,6 +105,7 @@ export class CrmSuspendPage extends CrmBasePage {
       console.log('⚠ Menu frame not found for suspend navigation');
     }
     await this.page.waitForTimeout(this.timeouts.long);
+    await captureEvidence(this.page, '03 AFTER suspend screen navigation - BEFORE CIF ID entry');
   }
 
   async fillCifId(cifId: string): Promise<string> {
@@ -141,13 +150,18 @@ export class CrmSuspendPage extends CrmBasePage {
     if (!cifFilled) {
       console.log('⚠ Could not fill CIF ID in any frame — dumping all frame URLs and names:');
       for (const f of this.page.frames()) { console.log(`  Frame: name="${f.name()}", url="${f.url().substring(0, 120)}"`); }
+    } else {
+      await captureEvidence(
+        this.page,
+        '04 AFTER CIF ID entry - BEFORE customer search submit',
+        { cifId }
+      );
     }
     return cifFilled;
   }
 
   async clickSubmit(): Promise<boolean> {
     let submitClicked = false;
-    await this.takeScreenshot('Before Submit');
     for (const f of this.page.frames()) {
       try {
         const clicked = await f.evaluate(() => { const btns = document.querySelectorAll('input[type="button"], input[type="submit"], button'); for (const b of btns) { if (((b as HTMLInputElement).value || b.textContent || '').trim() === 'Submit') { (b as HTMLElement).click(); return true; } } return false; }).catch(() => false);
@@ -156,14 +170,16 @@ export class CrmSuspendPage extends CrmBasePage {
     }
     if (!submitClicked) console.log('⚠ Submit button not found in any frame');
     await this.page.waitForTimeout(this.timeouts.long);
-    await this.takeScreenshot('After Submit');
-    await captureEvidence(this.page, 'CRM suspend submit', { submitClicked });
+    await captureEvidence(
+      this.page,
+      '05 AFTER search submit - BEFORE customer result selection',
+      { submitClicked }
+    );
     return submitClicked;
   }
 
   async rightClickCifInResults(cifId: string, screenshotPrefix: string): Promise<void> {
     console.log('=== Step 5: Right-click CIF in Customer Search Results ===');
-    await this.page.screenshot({ path: `test-results-temp/${screenshotPrefix}-before-rightclick.png` }).catch(() => {});
 
     for (const f of this.page.frames()) {
       try {
@@ -205,8 +221,11 @@ export class CrmSuspendPage extends CrmBasePage {
     }
 
     await this.page.waitForTimeout(this.timeouts.medium);
-    await this.page.screenshot({ path: `test-results-temp/${screenshotPrefix}-after-rightclick.png` }).catch(() => {});
-    console.log('📸 Screenshots saved (before & after right-click)');
+    await captureEvidence(
+      this.page,
+      '06 AFTER customer result selection - context menu displayed',
+      { cifId, screenshotPrefix }
+    );
   }
 
   async retryRightClickIfNeeded(cifId: string): Promise<void> {
@@ -343,16 +362,149 @@ export class CrmSuspendPage extends CrmBasePage {
       }
     }
 
-    if (popup) console.log(`  ${label} popup URL: ${popup.url().substring(0, 150)}`);
+    if (popup) {
+      console.log(`  ${label} popup URL: ${popup.url().substring(0, 150)}`);
+      await captureEvidence(
+        popup,
+        `07 AFTER ${label} selected - BEFORE reason entry`
+      );
+    }
     return popup;
   }
 
-  async handleSuspendReasons(popup: Page): Promise<void> {
+  private async applyExcelOperationData(
+    popup: Page,
+    mode: 'suspend' | 'undo',
+    data: SuspendOperationFormData
+  ): Promise<void> {
+    for (const frame of popup.frames()) {
+      const result = await frame.evaluate(
+        ({ operationMode, operationData }) => {
+          const available = document.querySelector(
+            'select[name="AVAILABLE_REJECT_REASON"]'
+          ) as HTMLSelectElement | null;
+          const selected = document.querySelector(
+            'select[name="REJECT_REASON"]'
+          ) as HTMLSelectElement | null;
+          if (!available || !selected) return null;
+
+          const setValue = (selector: string, value: string): boolean => {
+            const field = document.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement | null;
+            if (!field) return false;
+            field.value = value;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+            field.dispatchEvent(new Event('blur', { bubbles: true }));
+            return field.value === value;
+          };
+
+          const missingFields: string[] = [];
+          if (operationMode === 'suspend') {
+            if (!setValue('input[name="ValidTill"]', operationData.validTill)) {
+              missingFields.push('ValidTill');
+            }
+            if (!setValue('textarea[name="AttachNotes"]', operationData.attachNotes)) {
+              missingFields.push('AttachNotes');
+            }
+          } else if (!setValue(
+            'textarea[name="suspend_Notes"], textarea[name="AttachNotes"]',
+            operationData.undoRemarks
+          )) {
+            missingFields.push('suspend_Notes');
+          }
+
+          const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
+          const moveButton = Array.from(
+            document.querySelectorAll('input[type="button"], button')
+          ).find(button => {
+            const value = ((button as HTMLInputElement).value || button.textContent || '').trim();
+            return value === '>>' || value === '>';
+          }) as HTMLElement | undefined;
+
+          const missingReasons: string[] = [];
+          for (const requestedReason of operationData.selectedReasons) {
+            const requested = normalize(requestedReason);
+            const alreadySelected = Array.from(selected.options)
+              .some(option => normalize(option.text) === requested);
+            if (alreadySelected) continue;
+
+            const option = Array.from(available.options)
+              .find(candidate => normalize(candidate.text) === requested);
+            if (!option || !moveButton) {
+              missingReasons.push(requestedReason);
+              continue;
+            }
+
+            available.selectedIndex = option.index;
+            option.selected = true;
+            available.dispatchEvent(new Event('change', { bubbles: true }));
+            moveButton.click();
+
+            // Older Finacle pages occasionally ignore a synthetic button click.
+            // The submitted value comes from REJECT_REASON, so mirror the UI
+            // transfer directly when the option was not moved by its handler.
+            const moved = Array.from(selected.options)
+              .some(candidate => normalize(candidate.text) === requested);
+            if (!moved) {
+              selected.appendChild(option);
+              option.selected = true;
+              selected.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+
+          const selectedReasons = Array.from(selected.options).map(option => option.text.trim());
+          return { missingFields, missingReasons, selectedReasons };
+        },
+        { operationMode: mode, operationData: data }
+      ).catch(() => null);
+
+      if (!result) continue;
+      if (result.missingFields.length > 0) {
+        throw new Error(
+          `Could not populate ${mode} field(s): ${result.missingFields.join(', ')}`
+        );
+      }
+      if (result.missingReasons.length > 0) {
+        throw new Error(
+          `Reason(s) not available for ${mode}: ${result.missingReasons.join(', ')}`
+        );
+      }
+
+      const expected = data.selectedReasons.map(reason => reason.toLowerCase());
+      const actual = result.selectedReasons.map(reason => reason.toLowerCase());
+      const unselected = expected.filter(reason => !actual.includes(reason));
+      if (unselected.length > 0) {
+        throw new Error(`Reason(s) were not moved to Selected: ${unselected.join(', ')}`);
+      }
+
+      console.log(
+        `✓ Excel ${mode} data populated; selected reasons: ${result.selectedReasons.join(' | ')}`
+      );
+      return;
+    }
+
+    throw new Error(`Could not find ${mode} form controls in the operation popup`);
+  }
+
+  async handleSuspendReasons(
+    popup: Page,
+    operationData?: SuspendOperationFormData
+  ): Promise<void> {
     popup.on('dialog', async (d: Dialog) => { this.lastDialogMessages.push(d.message()); console.log(`📢 Suspend dialog: "${d.message().substring(0, 150)}"`); await d.accept().catch(() => {}); });
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
     await popup.waitForTimeout(this.timeouts.medium);
-    const target = await this.findPopupTarget(popup);
-    await this.listVisibleFields(target, 'Suspend Form');
+    for (const frame of popup.frames()) {
+      await this.listVisibleFields(frame, `Suspend Form frame "${frame.name()}"`);
+    }
+
+    if (operationData) {
+      await this.applyExcelOperationData(popup, 'suspend', operationData);
+      await captureEvidence(
+        popup,
+        '08 AFTER suspend details and reason entry - BEFORE suspend save'
+      );
+      return;
+    }
 
     console.log('=== Moving items from Available to Selected reasons ===');
     const popupFrames = [popup, ...popup.frames()];
@@ -404,14 +556,31 @@ export class CrmSuspendPage extends CrmBasePage {
       } catch (_) {}
     }
     if (!reasonsHandled) console.log('⚠ Could not find reason select boxes in any frame');
+    await captureEvidence(
+      popup,
+      '08 AFTER suspend reason entry - BEFORE suspend save'
+    );
   }
 
-  async handleUndoSuspendReasons(popup: Page): Promise<void> {
+  async handleUndoSuspendReasons(
+    popup: Page,
+    operationData?: SuspendOperationFormData
+  ): Promise<void> {
     popup.on('dialog', async (d: Dialog) => { this.lastDialogMessages.push(d.message()); console.log(`📢 Undo Suspend dialog: "${d.message().substring(0, 150)}"`); await d.accept().catch(() => {}); });
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
     await popup.waitForTimeout(this.timeouts.medium);
-    const target = await this.findPopupTarget(popup);
-    await this.listVisibleFields(target, 'Undo Suspend Form');
+    for (const frame of popup.frames()) {
+      await this.listVisibleFields(frame, `Undo Suspend Form frame "${frame.name()}"`);
+    }
+
+    if (operationData) {
+      await this.applyExcelOperationData(popup, 'undo', operationData);
+      await captureEvidence(
+        popup,
+        '08 AFTER undo remarks and reason entry - BEFORE undo suspend save'
+      );
+      return;
+    }
 
     console.log('=== Selecting reasons for Undo Suspension ===');
     const popupFrames = [popup, ...popup.frames()];
@@ -469,6 +638,10 @@ export class CrmSuspendPage extends CrmBasePage {
       } catch (_) {}
     }
     if (!reasonsHandled) console.log('⚠ Could not find reason select boxes in any frame');
+    await captureEvidence(
+      popup,
+      '08 AFTER undo suspend reason entry - BEFORE undo suspend save'
+    );
   }
 
   async saveSuspendPopup(popup: Page, mode: 'suspend' | 'undo'): Promise<void> {
@@ -506,6 +679,10 @@ export class CrmSuspendPage extends CrmBasePage {
     }
 
     if (!popup.isClosed()) { try { await popup.close().catch(() => {}); } catch (_) {} }
+    await captureEvidence(
+      this.page,
+      `09 AFTER ${mode === 'suspend' ? 'suspend' : 'undo suspend'} save - BEFORE process selection`
+    );
   }
 
   async handleProcessSelectionPopup(mainPage: Page): Promise<void> {
@@ -525,6 +702,8 @@ export class CrmSuspendPage extends CrmBasePage {
         await psPopup.waitForTimeout(this.timeouts.short);
       }
 
+      await captureEvidence(psPopup, '10 Process Selection displayed - BEFORE process save');
+
       for (const f of psPopup.frames()) {
         const btn = f.locator('input[value*="Save Process Selection"]').first();
         if (await btn.isVisible({ timeout: 5000 }).catch(() => false)) { await btn.click(); console.log('✓ Clicked Save Process Selection'); break; }
@@ -538,6 +717,7 @@ export class CrmSuspendPage extends CrmBasePage {
       }
 
       if (!psPopup.isClosed()) { try { for (const f of psPopup.frames()) { const c = f.locator('input[value="Close"]').first(); if (await c.isVisible({ timeout: 3000 }).catch(() => false)) { await c.click(); break; } } if (!psPopup.isClosed()) await psPopup.close().catch(() => {}); } catch (_) {} }
+      await captureEvidence(mainPage, '11 AFTER Process Selection save - operation complete');
     }
   }
 

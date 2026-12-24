@@ -40,6 +40,8 @@ export interface VerificationOptions {
   screenshotPrefix: string;
   summaryTitle: string;
   sectionLabel: string;
+  decision?: string;
+  remarks?: string;
 }
 
 // =====================================================================

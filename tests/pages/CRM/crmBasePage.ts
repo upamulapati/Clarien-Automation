@@ -105,11 +105,40 @@ export class CrmBasePage {
       Array.from(document.querySelectorAll('input, select, textarea')).map(el => {
         const inp = el as HTMLInputElement;
         const r = (el as HTMLElement).getBoundingClientRect();
-        return { name: inp.name || '', type: inp.type || '', tag: el.tagName, value: inp.value || '', visible: r.width > 0 && r.height > 0 };
+        const id = inp.id || '';
+        const explicitLabel = id
+          ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent?.trim() || ''
+          : '';
+        const row = el.closest('tr');
+        const rowLabel = row
+          ? Array.from(row.querySelectorAll('td, th'))
+              .map(cell => cell.textContent?.replace(/\s+/g, ' ').trim() || '')
+              .find(text => text && text !== inp.value) || ''
+          : '';
+        const select = el as HTMLSelectElement;
+        return {
+          id,
+          name: inp.name || '',
+          label: explicitLabel || rowLabel,
+          type: inp.type || el.tagName.toLowerCase(),
+          tag: el.tagName,
+          value: inp.value || '',
+          maxLength: inp.maxLength > 0 ? inp.maxLength : null,
+          options: el.tagName === 'SELECT'
+            ? Array.from(select.options).map(option => ({
+                text: option.text.trim(),
+                value: option.value
+              }))
+            : [],
+          visible: r.width > 0 && r.height > 0
+        };
       }).filter((f: any) => f.visible)
     ).catch(() => []);
     console.log(`${label} visible fields (${fields.length}):`);
-    fields.forEach((f: any) => console.log(`  ${f.tag} name="${f.name}" type="${f.type}" value="${f.value}"`));
+    fields.forEach((f: any) => console.log(
+      `  ${f.tag} label="${f.label}" id="${f.id}" name="${f.name}" type="${f.type}" ` +
+      `value="${f.value}" maxLength=${f.maxLength ?? 'n/a'} options=${JSON.stringify(f.options)}`
+    ));
     return fields;
   }
 

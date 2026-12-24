@@ -37,7 +37,7 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 1: Select CRM Solution
     // ================================================================
     console.log('=== Step 1: Select CRM Solution ===');
-    await this.captureEvidence('Step 1: Select CRM Solution').catch(() => {});
+    await this.captureEvidence('V01 BEFORE verification CRM selection').catch(() => {});
     const homePage = new HomePage(page);
     await homePage.selectCRM();
 
@@ -45,15 +45,16 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 2: Wait for CRM to load
     // ================================================================
     console.log('=== Step 2: Wait for CRM to load ===');
-    await this.captureEvidence('Step 2: Wait for CRM to load').catch(() => {});
     await this.waitForCRMLoad(page, config);
     await page.waitForTimeout(config.timeouts.medium);
+    await this.captureEvidence(
+      'V02 AFTER CRM load - BEFORE Entity Queue navigation'
+    ).catch(() => {});
 
     // ================================================================
     // Step 3: Navigate to section > Entity Queue
     // ================================================================
     console.log(`=== Step 3: Navigate to ${options.sectionLabel} > Entity Queue ===`);
-    await this.captureEvidence(`Step 3: Navigate to ${options.sectionLabel} > Entity Queue`).catch(() => {});
 
     const functionMainFrame = page.frame({ name: 'Functionmain' });
     if (functionMainFrame) {
@@ -132,8 +133,10 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 4: Find Entity Queue form and fill Entity ID
     // ================================================================
     console.log('=== Step 4: Find Entity Queue form and fill Entity ID ===');
-    await this.captureEvidence('Step 4: Find Entity Queue form and fill Entity ID').catch(() => {});
     await page.waitForTimeout(config.timeouts.medium);
+    await this.captureEvidence(
+      'V03 AFTER Entity Queue navigation - BEFORE Entity ID entry'
+    ).catch(() => {});
 
     console.log(`Filling Entity ID with CIF ID: ${cifIdToApprove}`);
     let cifFilled = '';
@@ -215,13 +218,18 @@ export class CrmVerificationPage extends CrmBasePage {
     }
 
     if (!cifFilled) console.log('⚠ Could not fill Entity ID field in any frame');
-    if (cifFilled) await this.captureEvidence('After Entity ID filled in Entity Queue', undefined, page).catch(() => {});
+    if (cifFilled) {
+      await this.captureEvidence(
+        'V04 AFTER Entity ID entry - BEFORE Get',
+        { cifId: cifIdToApprove },
+        page
+      ).catch(() => {});
+    }
 
     // ================================================================
     // Step 5: Click the Get button
     // ================================================================
     console.log('=== Step 5: Click Get button ===');
-    await this.captureEvidence('Step 5: Click Get button').catch(() => {});
     let getClicked = false;
     for (const f of page.frames()) {
       if (getClicked) break;
@@ -241,7 +249,13 @@ export class CrmVerificationPage extends CrmBasePage {
       } catch (_) {}
     }
     if (!getClicked) console.log('⚠ Get button not found in any frame');
-    if (getClicked) await this.captureEvidence('After Get button clicked in Entity Queue', undefined, page).catch(() => {});
+    if (getClicked) {
+      await this.captureEvidence(
+        'V05 AFTER Get - pending queue record displayed',
+        undefined,
+        page
+      ).catch(() => {});
+    }
     await page.waitForTimeout(config.timeouts.medium);
 
     // Check if Entity ID was invalid — retry with empty search to get all pending items
@@ -316,10 +330,6 @@ export class CrmVerificationPage extends CrmBasePage {
       for (const detail of approvalOutcome.stepDetails) console.log(`  - ${detail}`);
     }
 
-    // Take screenshot after the approval workflow completes
-    await this.captureEvidence(`${options.summaryTitle} - approval final`, undefined, page).catch(() => {});
-    console.log('📸 Approval evidence captured');
-
     expect(
       approvalSaved,
       'Approval form must be saved before 360-degree verification. Steps: ' + approvalOutcome.stepDetails.join(' | ')
@@ -329,7 +339,9 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 10: Navigate to 360 Degrees View > Search Entity
     // ================================================================
     console.log(`=== Step 10: Navigate to 360 Degrees View > ${options.searchMenuItem} ===`);
-    await this.captureEvidence(`Step 10: Navigate to 360 Degrees View > ${options.searchMenuItem}`).catch(() => {});
+    await this.captureEvidence(
+      `V11 BEFORE 360 navigation to ${options.searchMenuItem}`
+    ).catch(() => {});
 
     let funcMainFrame = page.frame({ name: 'Functionmain' });
     if (!funcMainFrame) {
@@ -376,7 +388,9 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 11: Fill CIF ID and Submit in Search Entity
     // ================================================================
     console.log(`=== Step 11: Fill CIF ID and Submit in ${options.searchMenuItem} ===`);
-    await this.captureEvidence(`Step 11: Fill CIF ID and Submit in ${options.searchMenuItem}`).catch(() => {});
+    await this.captureEvidence(
+      `V12 AFTER 360 navigation - BEFORE CIF ID entry in ${options.searchMenuItem}`
+    ).catch(() => {});
 
     let searchFormFrame: any = null;
     const dataAreaFrame = page.frame({ name: 'DataAreaFrm' });
@@ -455,7 +469,11 @@ export class CrmVerificationPage extends CrmBasePage {
       if (fillResult) {
         console.log(`✓ CIF ID filled: ${fillResult}`);
         searchFormFilled = true;
-        await this.captureEvidence('After CIF ID filled in 360 search form', undefined, page).catch(() => {});
+        await this.captureEvidence(
+          'V13 AFTER 360 CIF ID entry - BEFORE search submit',
+          { cifId: cifIdToApprove },
+          page
+        ).catch(() => {});
       } else {
         console.log('⚠ Could not find CIF ID field in the search form');
       }
@@ -483,7 +501,6 @@ export class CrmVerificationPage extends CrmBasePage {
         } catch (_) {}
       }
       if (!submitClicked) console.log('⚠ Submit button not found in any frame');
-      if (submitClicked) await this.captureEvidence('After Submit clicked in 360 search form', undefined, page).catch(() => {});
     } else {
       console.log(`⚠ Could not find ${options.searchCriteria} form in any frame`);
     }
@@ -494,7 +511,6 @@ export class CrmVerificationPage extends CrmBasePage {
     // Step 12: Assert CIF record is present with status indicator
     // ================================================================
     console.log(`=== Step 12: Assert CIF record present with ${options.statusLabel} status ===`);
-    await this.captureEvidence(`Step 12: Assert CIF record present with ${options.statusLabel} status`).catch(() => {});
 
     for (const f of page.frames()) {
       try {
@@ -675,13 +691,15 @@ export class CrmVerificationPage extends CrmBasePage {
       } catch (_) {}
     }
 
-    await this.captureEvidence(`${options.summaryTitle} - 360 search results`);
+    await this.captureEvidence(
+      `V14 AFTER search submit - ${options.statusLabel} status confirmed`,
+      { cifId: cifIdToApprove, status: options.statusLabel }
+    );
     console.log('📸 360° Search Results evidence captured');
 
     expect(cifRecordFound, `CIF record ${cifIdToApprove} should be present in Customer Search Results`).toBe(true);
     expect(statusTickFound, `CIF record ${cifIdToApprove} status should show ${options.statusLabel} indicator`).toBe(true);
 
-    await this.captureEvidence('Verification complete', { cifId: cifIdToApprove, status: options.statusLabel }).catch(() => {});
     console.log(`✅ ${options.summaryTitle} completed successfully`);
 
     console.log(`\n=== ${options.summaryTitle} Summary ===`);
@@ -899,6 +917,27 @@ export class CrmVerificationPage extends CrmBasePage {
       }
       return false;
     };
+    const fillApprovalRemarks = async (remarks: string): Promise<boolean> => {
+      for (const f of allFrames()) {
+        const field = f.locator('textarea[name="Remarks"]:visible').first();
+        if (!(await field.isVisible().catch(() => false))) continue;
+        await field.fill(remarks);
+        await field.dispatchEvent('change').catch(() => {});
+        await field.dispatchEvent('blur').catch(() => {});
+        console.log(`[approval] Remarks populated: "${remarks}"`);
+        return true;
+      }
+      return false;
+    };
+    const findApprovalFormPage = async (): Promise<Page | null> => {
+      for (const approvalPage of allPages()) {
+        for (const frame of approvalPage.frames()) {
+          const decision = frame.locator('select[name="Decision"]:visible').first();
+          if (await decision.isVisible().catch(() => false)) return approvalPage;
+        }
+      }
+      return null;
+    };
     const clickKyc = async (): Promise<string | null> => {
       for (const f of allFrames()) {
         const link = f
@@ -914,17 +953,25 @@ export class CrmVerificationPage extends CrmBasePage {
       }
       return null;
     };
-    const openProcessStepWindow = async (): Promise<Page | null> => {
+    const openProcessStepWindow = async (approvalStep: number): Promise<Page | null> => {
       for (const f of allFrames()) {
         const tab = f
           .locator('a:has-text("Current Process Step"), td:has-text("Current Process Step"), span:has-text("Current Process Step")')
           .last();
         if (await tab.isVisible().catch(() => false)) {
-          await this.captureEvidence('Before opening Current Process Step tab', undefined, page).catch(() => {});
+          await this.captureEvidence(
+            `V08.${approvalStep} BEFORE opening Current Process Step`,
+            undefined,
+            page
+          ).catch(() => {});
           await tab.scrollIntoViewIfNeeded().catch(() => {});
           await tab.click({ timeout: 5000 }).catch(() => {});
           outcome.currentProcessStepOpened = true;
-          await this.captureEvidence('After opening Current Process Step tab', undefined, page).catch(() => {});
+          await this.captureEvidence(
+            `V09.${approvalStep} AFTER opening Current Process Step`,
+            undefined,
+            page
+          ).catch(() => {});
           console.log(`[process-step] Current Process Step tab clicked in ${f.url().slice(-45)}`);
           break;
         }
@@ -946,7 +993,7 @@ export class CrmVerificationPage extends CrmBasePage {
       await page.waitForTimeout(1500).catch(() => {});
       return win;
     };
-    const reselectAndOpenStepWindow = async (): Promise<Page | null> => {
+    const reselectAndOpenStepWindow = async (approvalStep: number): Promise<Page | null> => {
       if (page.isClosed()) return null;
       let rf = await recordRowFrame();
       for (let attempt = 0; attempt < 5 && !rf; attempt++) {
@@ -970,7 +1017,7 @@ export class CrmVerificationPage extends CrmBasePage {
         await cb.click({ timeout: 3000 }).catch(() => {});
       }
       await page.waitForTimeout(2500).catch(() => {});
-      return openProcessStepWindow();
+      return openProcessStepWindow(approvalStep);
     };
     const closeWindowByButton = async (win: Page | null, label: string): Promise<void> => {
       if (!win || win === page || win.isClosed()) return;
@@ -1094,11 +1141,19 @@ export class CrmVerificationPage extends CrmBasePage {
     }
     if (await rowCheckbox.isVisible().catch(() => false)) {
       await rowCheckbox.scrollIntoViewIfNeeded().catch(() => {});
-      await this.captureEvidence('Before selecting Entity Queue record checkbox', undefined, page).catch(() => {});
+      await this.captureEvidence(
+        'V06 BEFORE selecting Entity Queue record',
+        undefined,
+        page
+      ).catch(() => {});
       await rowCheckbox.click({ timeout: 3000 }).catch(() => {});
       if (!(await rowCheckbox.isChecked().catch(() => false))) await rowCheckbox.check({ timeout: 3000 }).catch(() => {});
       outcome.recordSelected = true;
-      await this.captureEvidence('After selecting Entity Queue record checkbox', undefined, page).catch(() => {});
+      await this.captureEvidence(
+        'V07 AFTER selecting Entity Queue record',
+        undefined,
+        page
+      ).catch(() => {});
       console.log('✓ Entity Queue record checkbox selected');
     } else {
       console.log('⚠ Could not find record checkbox');
@@ -1127,31 +1182,15 @@ export class CrmVerificationPage extends CrmBasePage {
     }
     console.log(`[process-step] detail pane visible = ${paneUp || (await paneVisible())}`);
 
-    // Open the Current Process Step tab in the detail pane before launching the step window.
-    let cpsOpened = false;
-    for (const f of allFrames()) {
-      const tab = f
-        .locator('a:has-text("Current Process Step"), td:has-text("Current Process Step"), span:has-text("Current Process Step")')
-        .last();
-      if (await tab.isVisible().catch(() => false)) {
-        await this.captureEvidence('Before opening Current Process Step tab', undefined, page).catch(() => {});
-        await tab.scrollIntoViewIfNeeded().catch(() => {});
-        await tab.click({ timeout: 5000 }).catch(() => {});
-        outcome.currentProcessStepOpened = true;
-        await this.captureEvidence('After opening Current Process Step tab', undefined, page).catch(() => {});
-        cpsOpened = true;
-        console.log(`[process-step] Current Process Step tab clicked in ${f.url().slice(-45)}`);
-        break;
-      }
-    }
-    await page.waitForTimeout(2500).catch(() => {});
-
     // ----- Multi-step approve loop -----
     const saveRegexes = [/Save\s*KYCForm/i, /Save\s*\w*\s*Form/i, /^Authorize$/i, /^Submit$/i, /^Save\b/i];
     const savedButtons: string[] = [];
     for (let step = 0; step < 4; step++) {
       if (page.isClosed()) break;
-      const popup = step === 0 ? await openProcessStepWindow() : await reselectAndOpenStepWindow();
+      const approvalStep = step + 1;
+      const popup = step === 0
+        ? await openProcessStepWindow(approvalStep)
+        : await reselectAndOpenStepWindow(approvalStep);
 
       if (!popup) {
         outcome.stepDetails.push(`Step ${step + 1}: process-step window not opened`);
@@ -1160,8 +1199,18 @@ export class CrmVerificationPage extends CrmBasePage {
       }
       await popup.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(config.timeouts.medium);
+      for (const frame of popup.frames()) {
+        await this.listVisibleFields(
+          frame,
+          `Approval Form step ${approvalStep} frame "${frame.name()}"`
+        );
+      }
 
-      await this.captureEvidence(`Step ${step + 1}: Before selecting approval decision`, undefined, popup).catch(() => {});
+      await this.captureEvidence(
+        `V10.${approvalStep}.1 BEFORE approval decision`,
+        undefined,
+        popup
+      ).catch(() => {});
 
       let stepSelected = false;
       let processStepName = '';
@@ -1169,7 +1218,23 @@ export class CrmVerificationPage extends CrmBasePage {
         const clickedName = await clickKyc();
         if (clickedName) processStepName = clickedName;
         await page.waitForTimeout(1500).catch(() => {});
-        stepSelected = await decisionSelect(/Approve|Authorize|Authorise/i);
+        if (clickedName) {
+          for (const approvalPage of allPages()) {
+            for (const frame of approvalPage.frames()) {
+              await this.listVisibleFields(
+                frame,
+                `Approval Decision step ${approvalStep} frame "${frame.name()}"`
+              );
+            }
+          }
+        }
+        const decisionPattern = options.decision
+          ? new RegExp(
+              `^${options.decision.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+              'i'
+            )
+          : /Approve|Authorize|Authorise/i;
+        stepSelected = await decisionSelect(decisionPattern);
         if (!stepSelected) await page.waitForTimeout(1000).catch(() => {});
       }
       if (!stepSelected) {
@@ -1179,16 +1244,32 @@ export class CrmVerificationPage extends CrmBasePage {
         break;
       }
       outcome.approveSelected = true;
+      if (options.remarks) {
+        const remarksFilled = await fillApprovalRemarks(options.remarks);
+        if (!remarksFilled) {
+          throw new Error('Approval Remarks field was not found');
+        }
+      }
       outcome.stepDetails.push(
-        `Step ${step + 1}: selected Approve/Authorize${processStepName ? ` (${processStepName})` : ''}`
+        `Step ${step + 1}: selected ${options.decision || 'Approve/Authorize'}${processStepName ? ` (${processStepName})` : ''}`
       );
-      await this.captureEvidence(`Step ${step + 1}: After selecting approval decision`, undefined, popup).catch(() => {});
+      const approvalFormPage = await findApprovalFormPage();
+      await this.captureEvidence(
+        `V10.${approvalStep}.2 AFTER approval decision - BEFORE audit review`,
+        undefined,
+        approvalFormPage || popup
+      ).catch(() => {});
       console.log(`✓ Step ${step + 1}: selected approval decision${processStepName ? ` (${processStepName})` : ''}`);
 
       await viewAuditTrailDuringApproval(popup, step);
 
       const beforeSaveDialogCount = lastDialogMessages.length;
       let stepSaved: string | null = null;
+      await this.captureEvidence(
+        `V10.${approvalStep}.3 AFTER audit review - BEFORE approval save`,
+        undefined,
+        approvalFormPage && !approvalFormPage.isClosed() ? approvalFormPage : popup
+      ).catch(() => {});
       for (const re of saveRegexes) {
         stepSaved = await clickAcrossPages(re);
         if (stepSaved) break;
@@ -1202,7 +1283,11 @@ export class CrmVerificationPage extends CrmBasePage {
       outcome.saveClicked = true;
       savedButtons.push(stepSaved);
       outcome.stepDetails.push(`Step ${step + 1}: clicked "${stepSaved}"`);
-      await this.captureEvidence(`Step ${step + 1}: After clicking save button "${stepSaved}"`, undefined, popup).catch(() => {});
+      await this.captureEvidence(
+        `V10.${approvalStep}.4 AFTER approval save`,
+        undefined,
+        popup && !popup.isClosed() ? popup : page
+      ).catch(() => {});
       console.log(`✓ Step ${step + 1}: clicked "${stepSaved}"`);
 
       await page.waitForTimeout(config.timeouts.medium).catch(() => {});

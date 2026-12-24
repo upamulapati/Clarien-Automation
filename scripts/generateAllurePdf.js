@@ -274,12 +274,15 @@ function renderTest(result, seenImageHashes = new Set()) {
 
   let imgHtml = '';
   let stepNumber = 0;
+  const testImageHashes = new Set();
   for (const img of images) {
     const file = readAttachment(img.source);
     if (!file) continue;
     const hash = crypto.createHash('sha256').update(file).digest('hex');
-    // Render every explicitly attached evidence screenshot, even when two
-    // captures are visually identical (for example, required before/after evidence).
+    // Keep one copy of an exact screenshot per test. Distinct before/after
+    // states remain, while accidental duplicate attachments are omitted.
+    if (testImageHashes.has(hash)) continue;
+    testImageHashes.add(hash);
     seenImageHashes.add(hash);
     stepNumber++;
     const stepData = dataByStep.get(getAttachmentStep(img.name));
@@ -418,6 +421,7 @@ async function main() {
   let testOrder = {};
   try { testOrder = require(TEST_ORDER_FILE); } catch (e) { testOrder = {}; }
   let manifest = null;
+  let selectedManifestSuite = null;
   let selectedFiles;
   if (fs.existsSync(LAST_RUN_FILE)) {
     manifest = JSON.parse(fs.readFileSync(LAST_RUN_FILE, 'utf8'));
@@ -427,6 +431,7 @@ async function main() {
       const allManifestFilesExist = manifest.files.every(f => allFiles.includes(f));
       if (allManifestFilesExist && manifestMtime >= newestResultMtime) {
         selectedFiles = manifest.files;
+        selectedManifestSuite = manifest.suite || null;
         console.log(`Using run manifest: ${selectedFiles.length} result(s)`);
       }
     }
@@ -442,6 +447,7 @@ async function main() {
           .sort((a, b) => (a.start || a.mtime) - (b.start || b.mtime));
         selectedFiles = detectLatestRun(relevant);
         if (selectedFiles.length > 0) {
+          selectedManifestSuite = manifest.suite;
           console.log(`Using suite ${manifest.suite}: ${selectedFiles.length} result(s)`);
         }
       }
@@ -503,7 +509,9 @@ async function main() {
   const m = s.match(/(\d{2})\/(\d{2})\/(\d{4}), (\d{2}:\d{2}:\d{2})/);
   return m ? `${m[3]}-${m[1]}-${m[2]} ${m[4]}` : s;
 })();
-  let suiteName = fallbackMode ? fallbackData.suiteName : resolveSuiteName(results);
+  let suiteName = fallbackMode
+    ? fallbackData.suiteName
+    : selectedManifestSuite || resolveSuiteName(results);
   const outputName = onlyFilter
     ? onlyFilter.replace(/[^a-z0-9]+/gi, ' ').trim()
     : suiteName;

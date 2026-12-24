@@ -5,16 +5,17 @@ import { CrmSuspendPage } from '../../pages/CRM/crmSuspendPage';
 import { CrmVerificationPage } from '../../pages/CRM/crmVerificationPage';
 import { ServicePackPage } from '../../pages/CRM/servicePackPage';
 import { getSharedValue } from '../../helpers/sharedState';
+import { getCifStatusOperation } from '../../helpers/cifStatusOperation';
 
-const SHARED_CIF = getSharedValue('cifId');
+const EXISTING_CIF_OPERATION = getCifStatusOperation('retail', 'SUSPEND');
+const SHARED_CIF = EXISTING_CIF_OPERATION ? undefined : getSharedValue('cifId');
 let sharedCifId = SHARED_CIF || '';
 if (SHARED_CIF) console.log(`[SharedState] Using CIF ID from previous run: ${SHARED_CIF}`);
 
 const CIF_ID =
-  process.env.CIF_ID ||
-  process.env.SUSPEND_CIF_ID ||
-  sharedCifId ||
-  '0002063125';
+  EXISTING_CIF_OPERATION
+    ? EXISTING_CIF_OPERATION.cifId
+    : process.env.CIF_ID || process.env.SUSPEND_CIF_ID || sharedCifId;
 if (!CIF_ID) throw new Error('No CIF ID — set CIF_ID or SUSPEND_CIF_ID env, or a shared cifId');
 sharedCifId = CIF_ID;
 console.log(`[CIF_ID] Suspending CIF ID: ${CIF_ID}`);
@@ -34,7 +35,9 @@ test.describe('CIF Suspend', () => {
 
   test('Suspend CIF via Operations', async ({ page }) => {
     const suspendPage = new CrmSuspendPage(page, CONFIG, lastDialogMessages);
-    const cifId = sharedCifId || CRM_TEST_DATA.retail.suspend.cifIdToSuspend;
+    const cifId = EXISTING_CIF_OPERATION
+      ? EXISTING_CIF_OPERATION.cifId
+      : sharedCifId || CRM_TEST_DATA.retail.suspend.cifIdToSuspend;
     if (!cifId) throw new Error('No CIF ID — set cifIdToSuspend in crmTestData.json');
 
     // Step 1-2: Select CRM with Admin login and wait for CRM to load
@@ -67,7 +70,10 @@ test.describe('CIF Suspend', () => {
     // Step 7: Handle Suspend popup — fill reasons and save
     const suspendPopup = await suspendPage.waitForOperationPopup(popupPromise, 'Suspend');
     if (suspendPopup && !suspendPopup.isClosed()) {
-      await suspendPage.handleSuspendReasons(suspendPopup);
+      await suspendPage.handleSuspendReasons(
+        suspendPopup,
+        EXISTING_CIF_OPERATION || undefined
+      );
       await suspendPage.saveSuspendPopup(suspendPopup, 'suspend');
     } else {
       expect(suspendPopup, 'Suspend popup must appear after clicking Suspend Customer').toBeTruthy();
@@ -77,9 +83,8 @@ test.describe('CIF Suspend', () => {
     // Step 8: Handle Process Selection popup
     await suspendPage.handleProcessSelectionPopup(page);
 
-    // Store CIF ID and take screenshot
+    // Store CIF ID for verification.
     sharedCifId = cifId;
-    await page.screenshot({ path: 'test-results-temp/cif-suspend-final.png' }).catch(() => {});
     expect(suspendPage.hasSavedSuccessfully('suspend'), 'Suspend must be confirmed - expected "Suspend Customer was saved successfully" dialog').toBe(true);
 
     console.log('✅ CIF Suspend test completed');
@@ -108,7 +113,9 @@ test.describe('CIF Suspend Verification', () => {
   test('Approve CIF via Entity Queue', async ({ page }) => {
     const verificationPage = new CrmVerificationPage(page, VERIFY_CONFIG, lastDialogMessages);
     await verificationPage.performVerification({
-      cifId: sharedCifId || CRM_TEST_DATA.retail.suspend.cifIdToSuspend,
+      cifId: EXISTING_CIF_OPERATION
+        ? EXISTING_CIF_OPERATION.cifId
+        : sharedCifId || CRM_TEST_DATA.retail.suspend.cifIdToSuspend,
       screenId: CRM_TEST_DATA.retail.screenId,
       menuKeywords: CRM_TEST_DATA.retail.menuKeywords,
       menuFrameName: CRM_TEST_DATA.retail.menuFrameName,
@@ -116,10 +123,12 @@ test.describe('CIF Suspend Verification', () => {
       approvalLinkStyle: 'retail',
       searchMenuItem: CRM_TEST_DATA.retail.verification.searchMenuItem,
       searchCriteria: CRM_TEST_DATA.retail.verification.searchCriteria,
-      statusLabel: 'suspended',
+      statusLabel: EXISTING_CIF_OPERATION?.approvalDecision === 'Close' ? 'active' : 'suspended',
       screenshotPrefix: 'cif-suspend',
       summaryTitle: 'CIF Suspend Verification',
-      sectionLabel: 'CIF Retail'
+      sectionLabel: 'CIF Retail',
+      decision: EXISTING_CIF_OPERATION?.approvalDecision,
+      remarks: EXISTING_CIF_OPERATION?.approvalRemarks
     });
   });
 });

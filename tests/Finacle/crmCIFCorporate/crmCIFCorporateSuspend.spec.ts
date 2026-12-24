@@ -4,8 +4,10 @@ import { login, setupDialogHandlers } from '../../config/crmSetup';
 import { CrmSuspendPage } from '../../pages/CRM/crmSuspendPage';
 import { CrmVerificationPage } from '../../pages/CRM/crmVerificationPage';
 import { getSharedValue } from '../../helpers/sharedState';
+import { getCifStatusOperation } from '../../helpers/cifStatusOperation';
 
-const SHARED_CIF = getSharedValue('cifId');
+const EXISTING_CIF_OPERATION = getCifStatusOperation('corporate', 'SUSPEND');
+const SHARED_CIF = EXISTING_CIF_OPERATION ? undefined : getSharedValue('cifId');
 let sharedCifId = SHARED_CIF || '';
 if (SHARED_CIF) console.log(`[SharedState] Using CIF ID from previous run: ${SHARED_CIF}`);
 
@@ -25,7 +27,9 @@ test.describe('CIF Corporate Suspend', () => {
 
   test('Suspend CIF via Operations', async ({ page }) => {
     const suspendPage = new CrmSuspendPage(page, CONFIG, lastDialogMessages);
-    const cifId = sharedCifId || CRM_TEST_DATA.corporate.suspend.cifIdToSuspend;
+    const cifId = EXISTING_CIF_OPERATION
+      ? EXISTING_CIF_OPERATION.cifId
+      : sharedCifId || CRM_TEST_DATA.corporate.suspend.cifIdToSuspend;
     if (!cifId) throw new Error('No CIF ID — set cifIdToSuspend in crmTestData.json');
 
     // Step 1-2: Select CRM with Admin login and wait for CRM to load
@@ -79,7 +83,9 @@ test.describe('CIF Corporate Suspend', () => {
             statusLabel: 'active',
             screenshotPrefix: 'cif-corporate-suspend-pre-clear',
             summaryTitle: 'CIF Corporate Pre-Suspend Verification Clearance',
-            sectionLabel: 'CIF Corporate'
+            sectionLabel: 'CIF Corporate',
+            decision: EXISTING_CIF_OPERATION?.approvalDecision,
+            remarks: EXISTING_CIF_OPERATION?.approvalRemarks
           });
         } catch (verifyErr) {
           console.log(`⚠ Pre-clear verification attempt completed with error: ${(verifyErr as Error).message?.substring(0, 150)}`);
@@ -105,7 +111,10 @@ test.describe('CIF Corporate Suspend', () => {
         suspendPopup = await retryPage.waitForOperationPopup(popupPromise, 'Suspend');
 
         if (suspendPopup && !suspendPopup.isClosed()) {
-          await retryPage.handleSuspendReasons(suspendPopup);
+          await retryPage.handleSuspendReasons(
+            suspendPopup,
+            EXISTING_CIF_OPERATION || undefined
+          );
           await retryPage.saveSuspendPopup(suspendPopup, 'suspend');
         } else {
           const retryBlockMsg = retryPage.getBlockingDialogMessage();
@@ -114,7 +123,6 @@ test.describe('CIF Corporate Suspend', () => {
         await page.waitForTimeout(CONFIG.timeouts.medium);
         await retryPage.handleProcessSelectionPopup(page);
         sharedCifId = cifId;
-        await page.screenshot({ path: 'test-results-temp/cif-corporate-suspend-final.png' }).catch(() => {});
         expect(retryPage.hasSavedSuccessfully('suspend'), 'Suspend must be confirmed on retry').toBe(true);
         console.log('✅ CIF Corporate Suspend test completed (after clearing verification)');
         await retryPage.doLogout();
@@ -123,7 +131,10 @@ test.describe('CIF Corporate Suspend', () => {
     }
 
     if (suspendPopup && !suspendPopup.isClosed()) {
-      await suspendPage.handleSuspendReasons(suspendPopup);
+      await suspendPage.handleSuspendReasons(
+        suspendPopup,
+        EXISTING_CIF_OPERATION || undefined
+      );
       await suspendPage.saveSuspendPopup(suspendPopup, 'suspend');
     } else {
       const blockingMsg = suspendPage.getBlockingDialogMessage();
@@ -134,9 +145,8 @@ test.describe('CIF Corporate Suspend', () => {
     // Step 8: Handle Process Selection popup
     await suspendPage.handleProcessSelectionPopup(page);
 
-    // Store CIF ID and take screenshot
+    // Store CIF ID for verification.
     sharedCifId = cifId;
-    await page.screenshot({ path: 'test-results-temp/cif-corporate-suspend-final.png' }).catch(() => {});
     expect(suspendPage.hasSavedSuccessfully('suspend'), 'Suspend must be confirmed - expected "Suspend Customer was saved successfully" dialog').toBe(true);
 
     console.log('✅ CIF Corporate Suspend test completed');
@@ -163,7 +173,9 @@ test.describe('CIF Corporate Suspend Verification', () => {
   test('Approve Corporate CIF Suspend via Entity Queue', async ({ page }) => {
     const verificationPage = new CrmVerificationPage(page, VERIFY_CONFIG, lastDialogMessages);
     await verificationPage.performVerification({
-      cifId: sharedCifId || CRM_TEST_DATA.corporate.suspend.cifIdToSuspend,
+      cifId: EXISTING_CIF_OPERATION
+        ? EXISTING_CIF_OPERATION.cifId
+        : sharedCifId || CRM_TEST_DATA.corporate.suspend.cifIdToSuspend,
       screenId: CRM_TEST_DATA.corporate.screenId,
       menuKeywords: CRM_TEST_DATA.corporate.menuKeywords,
       menuFrameName: CRM_TEST_DATA.corporate.menuFrameName,
@@ -171,10 +183,12 @@ test.describe('CIF Corporate Suspend Verification', () => {
       approvalLinkStyle: 'corporate',
       searchMenuItem: CRM_TEST_DATA.corporate.verification.searchMenuItem,
       searchCriteria: CRM_TEST_DATA.corporate.verification.searchCriteria,
-      statusLabel: 'suspended',
+      statusLabel: EXISTING_CIF_OPERATION?.approvalDecision === 'Close' ? 'active' : 'suspended',
       screenshotPrefix: 'cif-corporate-suspend',
       summaryTitle: 'CIF Corporate Suspend Verification',
-      sectionLabel: 'CIF Corporate'
+      sectionLabel: 'CIF Corporate',
+      decision: EXISTING_CIF_OPERATION?.approvalDecision,
+      remarks: EXISTING_CIF_OPERATION?.approvalRemarks
     });
   });
 });
